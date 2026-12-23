@@ -189,7 +189,7 @@ const STATIC_PAGES = [
   ['/', '1.0', 'weekly'], ['/services', '0.9', 'weekly'], ['/studio', '0.8', 'monthly'], ['/works', '0.8', 'weekly'],
   ['/book', '0.8', 'monthly'], ['/nin', '0.8', 'monthly'], ['/academy', '0.9', 'weekly'], ['/live-courses', '0.8', 'weekly'],
   ['/bundles', '0.7', 'weekly'], ['/webinars', '0.7', 'weekly'], ['/class-timetable', '0.7', 'weekly'], ['/products', '0.9', 'weekly'],
-  ['/store', '0.6', 'weekly'], ['/digital-services', '0.8', 'monthly'], ['/about', '0.7', 'monthly'], ['/contact', '0.8', 'monthly'],
+  ['/store', '0.6', 'weekly'], ['/digital-services', '0.8', 'monthly'], ['/digital-hub', '0.8', 'monthly'], ['/about', '0.7', 'monthly'], ['/contact', '0.8', 'monthly'],
   ['/talent', '0.5', 'weekly'], ['/challenges', '0.5', 'weekly'], ['/instructor', '0.4', 'monthly'], ['/certificate', '0.4', 'monthly'],
   ['/privacy', '0.2', 'yearly'], ['/terms', '0.2', 'yearly'], ['/refund-policy', '0.2', 'yearly']
 ];
