@@ -5,6 +5,7 @@
 const crypto = require('crypto');
 
 module.exports = function install(c) {
+  const chargeH = c.chargeH, holdClose = c.holdClose, orderReady = c.orderReady || (() => null), alertAdmin = c.alertAdmin || (() => null), N0 = c.N0 || (n => '₦' + n);
   const { app, auth, adm, wrap, limit, q, all, run, tx, charge, refund, bal, log, audit, getSet, setSet, lockKey, getLock, freeLock, normPhone, safeEq, checkedAgo, COOLDOWN, E } = c;
   const EA_BASE = (E.EA_BASE || 'https://easyaccessapi.com.ng/api').replace(/\/$/, '');
   const EA_MODE = E.EA_MODE === 'test' ? 'test' : 'live'; // test = the provider's test endpoints (no real orders)
@@ -41,6 +42,7 @@ module.exports = function install(c) {
   const OKS = new Set(['success', 'successful']), BAD = new Set(['failed', 'failure', 'error']);
   /* success | failed | pending | unknown. The status text decides; the numeric code is only used when there is no status.
      "unknown" (no reply, timeout, server error, unreadable reply) is NOT a failure: the order may really have gone through, so it is never auto-refunded. */
+  const { reason } = require('./errors.js');
   function cls(r) {
     const j = r && r.json; if (!j || typeof j !== 'object' || r.http >= 500) return 'unknown';
     const st = String(j.status ?? '').toLowerCase(), code = Number(j.code ?? r.http);
@@ -54,7 +56,8 @@ module.exports = function install(c) {
     const guard = /max(imum)?[ _]?amount|exceed/i.test(raw);
     if (internal) return { internal: true, raw, msg: 'This service is temporarily unavailable. You were not charged. Please try again later.' + (admin ? ` [Admin only: ${r && r.nokey ? 'EA_API_KEY is not set in your environment' : 'provider replied "' + (raw || 'HTTP ' + r.http) + '"'}]` : '') };
     if (guard) return { internal: true, guard: true, raw, msg: 'The price just changed. Please try again in a minute. You were not charged.' + (admin ? ` [Admin only: provider replied "${raw}". Prices were refreshed.]` : '') };
-    return { internal: false, raw, msg: raw || fallback };
+    const text = reason({ message: raw }, fallback), tech = admin && raw ? ` [Admin only: provider replied "${raw}"]` : '';
+    return { internal: false, raw, text, tech, msg: text + tech };
   }
   async function eaQuery(ref) { // asks the provider what happened to one order
     let r = await ea('query-transactions', { body: { reference: ref }, timeout: 15000 });
@@ -96,16 +99,25 @@ module.exports = function install(c) {
   const plansOf = t => PLANS.p[t] || [];
   const findPlan = (types, id) => { for (const t of types) { const x = plansOf(t).find(p => p.id === String(id)); if (x) return { ...x, type: t }; } return null; };
 
-  /* ---------- prices: provider price + your profit. Agents pay less than individuals; the admin pays the provider price. ---------- */
+  /* ---------- prices: provider price + your profit. Agents pay less than individuals; staff pay the staff price (agent price unless you set a staff profit); the admin pays the provider price. ---------- */
   const DEFM = g => g.startsWith('data_') ? { ap: 3, af: 0, ip: 8, if: 0 } : g.startsWith('tv_') || g === 'electricity' ? { ap: 0, af: 50, ip: 0, if: 100 } : { ap: 0, af: 50, ip: 0, if: 150 };
   async function cfg() {
     let d = {}; try { d = JSON.parse((await getSet('vtu_cfg')) || '{}'); } catch {}
     const on = { data: 1, tv: 1, electricity: 1, exam: 1, ...(d.on || {}) }, m = {};
     for (const [g] of GROUPS) m[g] = { ...DEFM(g), ...((d.m || {})[g] || {}) };
-    return { on, m };
+    return { on, m, off: d.off || [], px: d.px || {} }; // off = data services switched off, px = own MTN Awoof prices
   }
   const margin = (cost, m, agent) => cost + Math.ceil(cost * (agent ? m.ap : m.ip) / 100) + (agent ? m.af : m.if);
-  const priceFor = (cost, m, u) => u.admin ? cost : u.agent ? margin(cost, m, true) : Math.max(margin(cost, m, false), margin(cost, m, true));
+  /* STAFF price: the owner can set a staff profit (percent + naira) per group. Left empty = staff pay the same as agents, which is how it worked before. */
+  const staffMargin = (cost, m) => m.sp == null && m.sf == null ? margin(cost, m, true) : cost + Math.ceil(cost * (m.sp || 0) / 100) + (m.sf || 0);
+  /* f = the admin's own price for one plan { c: customer, a: agent }. It never goes below the provider cost. */
+  const priceFor = (cost, m, u, f = {}) => {
+    if (u.admin) return cost;
+    const top = f.c ? Math.max(f.c, cost) : 0, auto = margin(cost, m, true);
+    const ag = f.a ? Math.max(f.a, cost) : top ? Math.min(auto, top) : auto;
+    if (u.staff) { const s = staffMargin(cost, m); return f.a ? ag : top ? Math.min(s, top) : s; }
+    return u.agent ? ag : Math.max(top || margin(cost, m, false), ag);
+  };
   const N = n => '₦' + Number(n).toLocaleString('en-NG');
 
   /* ---------- reading what the customer typed ---------- */
@@ -118,17 +130,18 @@ module.exports = function install(c) {
     const amount = intIn(b.amount, 1000, 500000); if (!amount) return { err: 'Amount must be a whole number from ₦1,000 to ₦500,000.' }; return { company, metertype, meterno, amount }; };
 
   /* ---------- catalogue for the pages (each person gets only their own price) ---------- */
-  app.post('/api/vtu/catalog', auth, wrap(async (req, res) => {
-    const [g] = await Promise.all([cfg(), ensurePlans()]), u = req.user;
-    const pl = (arr, m) => arr.map(p => ({ id: p.id, name: p.name, validity: p.validity, price: priceFor(p.price, m, u) }));
+  async function catalogFor(u) { // the price list for one kind of person ({ agent: true }, {}, { staff: true } ...); also used for the downloadable price list
+    const [g] = await Promise.all([cfg(), ensurePlans()]);
+    const pl = (arr, m, px = {}) => arr.map(p => ({ id: p.id, name: p.name, validity: p.validity, price: priceFor(p.price, m, u, px[p.id]) }));
     const out = { ok: true, ready: !!E.EA_API_KEY, on: g.on, bal: u.bal };
     if (u.admin) out.diag = E.EA_API_KEY ? (await getSet('ea_plans_err')) || '' : 'EA_API_KEY is not set in your environment.'; // only the admin is told why plans are missing
-    if (g.on.data) out.data = Object.entries(DATA).map(([n, types]) => ({ code: +n, name: NETS[n], types: Object.entries(types).map(([k, t]) => ({ key: k, label: TYPE_LABEL[k], plans: pl(plansOf(t), g.m['data_' + NETS[n].toLowerCase()]) })).filter(t => t.plans.length) })).filter(n => n.types.length);
+    if (g.on.data) out.data = Object.entries(DATA).map(([n, types]) => ({ code: +n, name: NETS[n], types: Object.entries(types).filter(([, t]) => !g.off.includes(t)).map(([k, t]) => ({ key: k, label: TYPE_LABEL[k], plans: pl(plansOf(t), g.m['data_' + NETS[n].toLowerCase()], t === 'mtn_awoof' ? g.px : {}) })).filter(t => t.plans.length) })).filter(n => n.types.length);
     if (g.on.tv) out.tv = Object.entries(TV).map(([n, [name, t]]) => ({ code: +n, name, plans: pl(plansOf(t), g.m['tv_' + name.toLowerCase()]) })).filter(t => t.plans.length);
     if (g.on.electricity) out.electricity = { discos: discos(), min: 1000, max: 500000 };
     if (g.on.exam) out.exam = Object.entries(EXAM).map(([n, [name, t]]) => { const p = plansOf(t)[0]; return p ? { code: +n, name, plan: p.name, unit: priceFor(p.price, g.m['exam_' + name.toLowerCase()], u) } : null; }).filter(Boolean);
-    res.json(out);
-  }));
+    return out;
+  }
+  app.post('/api/vtu/catalog', auth, wrap(async (req, res) => res.json(await catalogFor(req.user))));
 
   /* ---------- verify a smart card or a meter (free, and the provider insists on it before paying) ---------- */
   app.post('/api/vtu/verify', auth, limit('vtuv', 30, 60e3), wrap(async (req, res) => {
@@ -153,12 +166,12 @@ module.exports = function install(c) {
   /* ---------- turning a request into an order ---------- */
   const cref = () => 'DEB' + Date.now().toString(36).toUpperCase() + crypto.randomBytes(3).toString('hex').toUpperCase();
   function order(kind, b, g, u) {
-    const done = (o) => ({ ...o, kind, svc: 'vtu_' + kind, price: o.units ? priceFor(o.cost / o.units, o.m, u) * o.units : priceFor(o.cost, o.m, u) }); // exam pins: the profit is per pin
+    const done = (o) => ({ ...o, kind, svc: 'vtu_' + kind, price: o.units ? priceFor(o.cost / o.units, o.m, u) * o.units : priceFor(o.cost, o.m, u, o.fix) }); // exam pins: the profit is per pin
     if (kind === 'data') {
       const net = intIn(b.network, 1, 4), phone = normPhone(b.mobileno); if (!net) return { err: 'Choose a network.' }; if (!phone) return { err: 'Enter a valid 11-digit phone number, like 08012345678.' };
-      const p = findPlan(Object.values(DATA[net]), String(b.dataplan || '')); if (!p) return { err: 'That data plan is not available. Refresh the page and choose again.' };
+      const p = findPlan(Object.values(DATA[net]).filter(t => !g.off.includes(t)), String(b.dataplan || '')); if (!p) return { err: 'That data plan is not available. Refresh the page and choose again.' };
       const ref = cref(), id = Number.isFinite(+p.id) ? +p.id : p.id;
-      return done({ cost: p.price, m: g.m['data_' + NETS[net].toLowerCase()], label: `Data - ${NETS[net]} ${p.name}`.slice(0, 80), ident: phone, cref: ref, path: 'purchase-data',
+      return done({ fix: p.type === 'mtn_awoof' ? g.px[p.id] : undefined, cost: p.price, m: g.m['data_' + NETS[net].toLowerCase()], label: `Data - ${NETS[net]} ${p.name}`.slice(0, 80), ident: phone, cref: ref, path: 'purchase-data',
         body: { network: net, dataplan: id, mobileno: phone, client_reference: ref, ...(GUARD ? { max_amount_payable: p.price } : {}) },
         info: { Network: NETS[net], Plan: p.name + (p.validity ? ' · ' + p.validity : ''), 'Phone number': phone } });
     }
@@ -209,23 +222,24 @@ module.exports = function install(c) {
       if (cls(v) !== 'success') { const f = why(v, u.admin, 'Verification failed. Check the number and try again.'); if (f.internal) await audit('system', 'vtu_unavailable', o.label + ': ' + f.raw); return res.json({ ok: false, msg: f.msg.replace(' You were not charged.', '') }); }
       o.cname = v.json.customer_name;
     }
-    const lock = lockKey(u.id + '|' + o.svc + '|' + JSON.stringify(o.body));
+    const lock = lockKey(u.id + '|' + o.svc + '|' + JSON.stringify({ ...o.body, client_reference: undefined })); // the reference is new on every tap, so it must not be part of the lock
     if (!(await getLock(lock))) return res.json({ ok: false, msg: 'This request is already being processed.' });
-    let debited = false, settled = false, sent = false;
+    let debited = false, settled = false, sent = false, hid = 0;
     const hold = async (status, ref, r) => { // money stays with us, the order is tracked, and it is settled by the webhook, the scheduled job or the admin
       await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', u.id, o.svc, o.label, String(ref || o.cref || 'REVIEW'), o.price, status, JSON.stringify({ kind, info: o.info, cref: o.cref || null, cname: o.cname || null, ident: o.ident }));
       settled = true; // only after the order is safely recorded
+      if (status === 'review') await alertAdmin('review', 'Order needs review: ' + o.label, { title: 'Order needs manual review', intro: u.email + ' paid for ' + o.label + ' but the provider gave no clear answer. The money is held.', lines: ['Customer: ' + u.email, 'Amount held: ' + N0(o.price)], hash: '/a/requests' });
       await log(u.id, o.label, -o.price, 'submitted'); await audit('system', 'vtu_' + status, `${o.label} for ${u.email}: provider answered "${String((r && r.json && (r.json.message || r.json.status)) || (r && r.http) || 'no reply').slice(0, 100)}"`);
     };
     try {
-      if (!(await charge(u.id, o.price))) return res.json({ ok: false, msg: 'Not enough balance. Fund your wallet first.', bal: await bal(u.id) });
+      hid = await chargeH(u.id, o.price, o.label); if (!hid) return res.json({ ok: false, msg: 'Not enough balance. Fund your wallet first.', bal: await bal(u.id) });
       debited = true; sent = true;
       const r = await ea(o.path, { body: o.body }), k = cls(r), j = r.json || {};
       if (k === 'failed') {
         const f = why(r, u.admin, 'The order could not be completed.'); if (f.internal) await audit('system', f.guard ? 'vtu_price_changed' : 'vtu_provider_problem', o.label + ': ' + f.raw);
         if (f.guard) { planTry = 0; refreshPlans().catch(() => {}); }
         settled = true; await refund(u.id, o.price); await log(u.id, o.label, -o.price, 'charged'); await log(u.id, o.label, o.price, 'refunded');
-        return res.json({ ok: false, msg: f.msg + (f.internal ? '' : ' You were not charged.'), bal: await bal(u.id) });
+        return res.json({ ok: false, msg: f.internal ? f.msg : f.text + ' You were not charged.' + f.tech, bal: await bal(u.id) });
       }
       if (k === 'success') {
         settled = true; await log(u.id, o.label, -o.price, 'success'); const info = delivered(o, j, o.price); await archive(u, o, 'success', info, j);
@@ -236,7 +250,7 @@ module.exports = function install(c) {
     } catch (e) {
       if (debited && !settled) { if (!sent) await refund(u.id, o.price).catch(() => {}); else await hold('review', null, null).catch(() => {}); } // once the order was sent, an internal error must not refund
       throw e;
-    } finally { await freeLock(lock); }
+    } finally { await holdClose(hid); await freeLock(lock); }
   }));
 
   /* ---------- finishing orders that were not final at once (poll, webhook, admin) ---------- */
@@ -253,7 +267,7 @@ module.exports = function install(c) {
     if (!(await run("UPDATE reqs SET status='completed', result=? WHERE id=? AND status IN ('pending','review')", JSON.stringify({ data, pdf: null }), row.id)).changes) return 'closed';
     if (meta.kind === 'electricity' || meta.kind === 'exam') await audit('system', 'vtu_delivered_check_token', row.label + ' #' + row.id + ': delivered, but the token/PINs must be sent to the customer from the provider dashboard');
     const u = (await q('SELECT id,email FROM users WHERE id=?', row.uid)) || { id: row.uid, email: '' };
-    await archive(u, { svc: row.svc, label: row.label, ident: meta.ident, price: row.price }, 'completed', data, j); return 'completed';
+    await archive(u, { svc: row.svc, label: row.label, ident: meta.ident, price: row.price }, 'completed', data, j); await orderReady(row.uid, row.label); return 'completed';
   }
   async function check(row, force) { // used by the customer's "Check status", the admin and the scheduled job
     if (!force && checkedAgo(row) < COOLDOWN) return { status: 'pending', msg: 'Checked a moment ago and still processing. Check again shortly.' };
@@ -280,15 +294,30 @@ module.exports = function install(c) {
     else if (s === 'tv') n[g] = plansOf(TV[Object.keys(TV).find(k => 'tv_' + TV[k][0].toLowerCase() === g)][1]).length;
     else if (s === 'exam') { const p = plansOf(EXAM[Object.keys(EXAM).find(k => 'exam_' + EXAM[k][0].toLowerCase() === g)][1])[0]; n[g] = p ? p.price : 0; } } return n; };
   app.post('/api/admin/vtu/get', adm, wrap(async (req, res) => { const [g] = await Promise.all([cfg(), ensurePlans()]);
-    res.json({ ok: true, diag: (await getSet('ea_plans_err')) || '', key: !!E.EA_API_KEY, mode: EA_MODE, guard: GUARD, webhookKey: !!E.EA_WEBHOOK_KEY, on: g.on, groups: GROUPS.map(([k, label, svc]) => ({ key: k, label, svc, ...g.m[k] })), counts: counts(), plansAt: PLANS.at || 0, discos: discos(), extraDiscos: DISCOS_BASE.length < discos().length }); }));
+    res.json({ ok: true, diag: (await getSet('ea_plans_err')) || '', key: !!E.EA_API_KEY, mode: EA_MODE, guard: GUARD, webhookKey: !!E.EA_WEBHOOK_KEY, on: g.on, groups: GROUPS.map(([k, label, svc]) => ({ key: k, label, svc, ...g.m[k], sp: g.m[k].sp == null ? null : g.m[k].sp, sf: g.m[k].sf == null ? null : g.m[k].sf })), counts: counts(), services: Object.entries(DATA).flatMap(([n, types]) => Object.entries(types).map(([k, t]) => ({ key: t, net: NETS[n], label: TYPE_LABEL[k], on: !g.off.includes(t) }))),
+      awoof: plansOf('mtn_awoof').map(p => ({ id: p.id, name: p.name, validity: p.validity, cost: p.price, ...g.px[p.id] })), plansAt: PLANS.at || 0, discos: discos(), extraDiscos: DISCOS_BASE.length < discos().length }); }));
   app.post('/api/admin/vtu/save', adm, wrap(async (req, res) => {
     const on = {}, m = {}, bi = req.body || {};
     for (const s of ['data', 'tv', 'electricity', 'exam']) on[s] = (bi.on || {})[s] ? 1 : 0;
+    const blank = z => z === '' || z == null;
     for (const [g] of GROUPS) { const x = (bi.m || {})[g] || {}, v = { ap: Number(x.ap), af: Math.floor(Number(x.af)), ip: Number(x.ip), if: Math.floor(Number(x.if)) };
       if (![v.ap, v.ip].every(z => z >= 0 && z <= 50) || ![v.af, v.if].every(z => Number.isInteger(z) && z >= 0 && z <= 100000)) return res.json({ ok: false, msg: 'Enter valid amounts for ' + g + ' (percent 0 to 50, naira whole numbers).' });
       if (v.ip < v.ap || v.if < v.af) return res.json({ ok: false, msg: 'Customer profit cannot be lower than agent profit (' + g + '). Individuals must pay more than agents.' });
+      if (!(blank(x.sp) && blank(x.sf))) { // staff profit: both empty = staff pay what agents pay; otherwise an empty box counts as 0
+        const sp = blank(x.sp) ? 0 : Number(x.sp), sf = blank(x.sf) ? 0 : Number(x.sf);
+        if (!(sp >= 0 && sp <= 50) || !Number.isInteger(sf) || sf < 0 || sf > 100000) return res.json({ ok: false, msg: 'Enter a valid staff profit for ' + g + ' (percent 0 to 50, naira whole numbers), or leave both staff boxes empty.' });
+        v.sp = sp; v.sf = sf; }
       m[g] = v; }
-    await setSet('vtu_cfg', JSON.stringify({ on, m })); await audit(req.user.email, 'vtu_prices', Object.entries(on).map(([k, v]) => k + ':' + (v ? 'on' : 'off')).join(' '));
+    const old = await cfg(), all_ = Object.values(DATA).flatMap(o => Object.values(o));
+    const off = Array.isArray(bi.off) ? all_.filter(t => bi.off.includes(t)) : old.off, px = { ...old.px };
+    for (const [id, x] of Object.entries(bi.px || {})) {
+      const p = plansOf('mtn_awoof').find(z => z.id === id); if (!p) continue;
+      const c = blank(x && x.c) ? 0 : Number(x.c), a = blank(x && x.a) ? 0 : Number(x.a);
+      if ([c, a].some(z => z && !(Number.isInteger(z) && z >= p.price && z <= 1000000))) return res.json({ ok: false, msg: `${p.name}: enter whole naira, not below the provider cost of ${N(p.price)}, or leave it empty.` });
+      if (c && a && c < a) return res.json({ ok: false, msg: `${p.name}: customer price cannot be lower than agent price.` });
+      if (c || a) px[id] = { ...(c ? { c } : {}), ...(a ? { a } : {}) }; else delete px[id];
+    }
+    await setSet('vtu_cfg', JSON.stringify({ on, m, off, px })); await audit(req.user.email, 'vtu_prices', Object.entries(on).map(([k, v]) => k + ':' + (v ? 'on' : 'off')).join(' '));
     res.json({ ok: true, msg: 'Saved.' });
   }));
   app.post('/api/admin/vtu/refresh', adm, wrap(async (req, res) => {
@@ -311,8 +340,8 @@ module.exports = function install(c) {
     let meta = {}; try { meta = JSON.parse(row.input || '{}'); } catch {}
     const data = { ...(meta.info || {}), 'Amount paid': N(row.price), Message: String(req.body.note || 'Delivered.').slice(0, 300) };
     if (!(await run("UPDATE reqs SET status='completed', result=? WHERE id=? AND status IN ('pending','review')", JSON.stringify({ data, pdf: null }), row.id)).changes) return res.json({ ok: false, msg: 'This request is already closed.' });
-    await audit(req.user.email, 'complete_request', row.label + ' #' + row.id); res.json({ ok: true, msg: 'Marked as delivered. The customer keeps the charge.' });
+    await audit(req.user.email, 'complete_request', row.label + ' #' + row.id); await orderReady(row.uid, row.label); res.json({ ok: true, msg: 'Marked as delivered. The customer keeps the charge.' });
   }));
 
-  return { isVtu, check, ensurePlans, ready: () => !!E.EA_API_KEY, cfgOn: async () => (await cfg()).on };
+  return { isVtu, check, ensurePlans, catalogFor, ready: () => !!E.EA_API_KEY, cfgOn: async () => (await cfg()).on };
 };

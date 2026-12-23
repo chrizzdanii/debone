@@ -90,6 +90,7 @@ const cfgAll = async () => Object.fromEntries((await all("SELECT k,v FROM settin
 const ADMIN = (E.ADMIN_EMAIL || '').trim().toLowerCase();
 const isAdmin = e => !!ADMIN && String(e).toLowerCase() === ADMIN;
 const PASS_FEE = E.PASS_PAYSTACK_FEE !== '0';
+const bankLive = c => c.bank_on !== '0'; // bank transfer is on unless the admin switches it off (Admin > Bank Transfers)
 const paystackLive = c => !!E.PAYSTACK_SECRET && (c.paystack_on != null ? c.paystack_on === '1' : E.PAYSTACK_ENABLED === '1'); // off unless you switch it on in Admin
 const grossFor = a => { if (!PASS_FEE) return a; let g = Math.ceil(a / 0.985); if (g >= 2500) g = Math.ceil((a + 100) / 0.985); if (g - a > 2000) g = a + 2000; return g; };
 const COST = {nin_premium: 100, nin_standard: 100, nin_regular: 100, nin_vnin: 100, nin_basic: 100, phone_premium: 100, phone_standard: 100, phone_regular: 100, nin_demo: 120, bvn_premium: 80, bvn_standard: 80, bvn_retrieval: 550, ipe: 500, validation: 500, personalization: 140, tin: 270, tin_by_nin: 270, tin_by_phone: 270, tin_by_cac: 270, tcc: 270, business_tax: 270, cac_basic: 230, cac_advance: 360, cac_premium: 1350, scuml: 180, voters_card: 720, drivers_license: 230, passport: 270, plate_number: 180, plate_advance: 230, vin_chassis: 230, bank_account: 90, bank_account_match: 140, bvn_bank_verify: 90, meter_address: 360};  // provider (API) prices in naira
@@ -107,15 +108,39 @@ const indAutoV2 = a => { const [n, d] = a <= 300 ? [2, 1] : a <= 600 ? [17, 10] 
 const indAutoV1 = a => Math.max(Math.ceil(a * 1.5 / 50) * 50, a + 100); // the first version (+50%), only used to upgrade untouched prices
 const indOf = p => Math.max(p.price_ind > 0 ? p.price_ind : indAuto(p.price), p.price, p.cost); // never below the agent price or the provider price
 const agentOf = p => Math.max(p.price, p.cost);
-const priceView = (p, u) => (u.admin || u.staff) && p.cost > 0 ? p.cost : u.agent ? agentOf(p) : indOf(p); // the owner (super admin) and staff pay the provider price; agents and customers pay theirs
-/* Verified agents pay the agent price, unverified individuals pay the higher individual price. The admin pays the provider (API) price with no markup. */
-const priceFor = async (k, u) => priceView(await px(k), u); // nobody pays below the provider price
+/* STAFF PRICE: the owner can give each service its own price for staff (Admin -> Set Prices). It is stored in the settings table as {"service_key": naira}.
+   No staff price set (or 0) = staff pay the exact provider price, as before. */
+const staffPrices = async () => { try { const m = JSON.parse((await getSet('staff_prices')) || '{}'); return m && typeof m === 'object' && !Array.isArray(m) ? m : {}; } catch { return {}; } };
+const staffSet = (m, k) => { const n = Math.floor(Number(m && m[k])); return Number.isFinite(n) && n > 0 ? n : 0; };
+const staffOf = (p, sp) => sp > 0 ? sp : p.cost > 0 ? p.cost : agentOf(p); // the owner's staff price, otherwise the provider price (or the agent price when the provider price is not known yet)
+const priceView = (p, u, sp = 0) => u.admin && p.cost > 0 ? p.cost : u.staff ? staffOf(p, sp) : u.agent ? agentOf(p) : indOf(p); // the owner pays the provider price; staff pay the staff price; agents and customers pay theirs
+/* Verified agents pay the agent price, unverified individuals pay the higher individual price, staff pay the staff price. The admin pays the provider (API) price with no markup. */
+const priceFor = async (k, u) => priceView(await px(k), u, u.staff ? staffSet(await staffPrices(), k) : 0);
 const bal = async id => (await q('SELECT bal FROM users WHERE id=?', id)).bal;
 const charge = async (id, n) => (await run('UPDATE users SET bal=bal-? WHERE id=? AND bal>=?', n, id, n)).changes === 1;
+/* chargeH: take the money AND record an open hold in one step. holdClose(id) marks it settled once the order has a final answer.
+   If the server dies in between, the hold stays open and the admin sees it under Stuck Orders. Returns 0 (not enough balance), the hold id, or -1 (safety net not installed yet: works like before). */
+let HOLDS_OK = false;
+const chargeH = async (id, n, label) => {
+  if (!HOLDS_OK) return (await charge(id, n)) ? -1 : 0;
+  return tx(async X => { if ((await X.run('UPDATE users SET bal=bal-? WHERE id=? AND bal>=?', n, id, n)).changes !== 1) return 0; return (await X.run('INSERT INTO order_holds(uid,label,amt) VALUES(?,?,?) RETURNING id', id, String(label || '').slice(0, 120), n)).rows[0].id; });
+};
+const holdClose = async hid => { if (hid > 0) await run("UPDATE order_holds SET settled_at=now(), outcome='auto' WHERE id=? AND settled_at IS NULL", hid).catch(() => {}); };
 const refund = (id, n, X = D) => X.run('UPDATE users SET bal=bal+? WHERE id=?', n, id);
-let PRO = null; // the professional-features module (pro.js), mounted below
+let OPS = null; let FUN = null; let MAN = null; let BOOK = null; let PRO = null; // the professional-features module (pro.js), mounted below
+let BULK = null; // bulk agent invitations by email (bulk-invites.js)
+let WT = null; // the user-to-user transfer module (wallet-transfer.js), mounted below
 const proGate = (req, res, next) => PRO ? PRO.gate(req, res, next) : next(); // maintenance mode
 const log = async (uid, svc, amt, status, X = D) => { const r = await X.run('INSERT INTO tx(uid,svc,amt,status) VALUES(?,?,?,?)', uid, svc, amt, status); if (PRO) await PRO.onLog(uid, svc, amt, status); return r; };
+const esc = require('./mailer.js').esc;
+const orderReady = (uid, label) => tellUser(uid, 'order', 'Your ' + label + ' is ready', 'Open My Requests to see the result.', '#/requests', 'Your ' + label + ' is ready', { title: 'Your result is ready', intro: 'Your <b>' + esc(label) + '</b> request has finished.', lines: ['Sign in and open My Requests to see the result. Results are kept for a limited time, so save or download it.'], button: { label: 'Open My Requests', url: (E.BASE_URL || '').replace(/\/$/, '') + '/app.html#/requests' } });
+const N0 = n => '₦' + Number(n || 0).toLocaleString('en-US');
+const alertAdmin = (kind, subject, o) => PRO && PRO.alertAdmin ? PRO.alertAdmin(kind, subject, o) : null; // owner alert by email and in-app: never blocks or throws
+const tellUser = async (uid, kind, title, body, link, subject, mailArgs) => { try { if (!PRO) return; await PRO.notify(uid, kind, title, body, link); if (mailArgs) await PRO.emailUser(uid, subject || title, mailArgs); } catch (e) { console.error('tellUser', e.message); } }; // in-app notice plus email to a customer
+async function agentApplied(req, uid, name, email, ap) {
+  await alertAdmin('agent', 'New agent application: ' + ap.business, { title: 'New agent application', intro: (name || email) + ' applied to become an agent and is waiting for your approval.', lines: ['Business: ' + ap.business, 'Name: ' + (name || '-') + ' · ' + email, 'Phone: ' + ap.phone + ' · State: ' + ap.state], hash: '/a/agents', req });
+  await tellUser(uid, 'agent', 'Application received', 'We got your agent application and will review it shortly.', '#/agent', 'We received your agent application', { title: 'Application received', intro: 'Thank you. We received your agent application for ' + esc(ap.business) + '.', lines: ['Our team reviews every application and will email you as soon as it is decided.'] });
+}
 let LINKS_OK = false; // true once the agent_links table exists
 const audit = (admin, action, detail) => run('INSERT INTO admin_log(admin,action,detail) VALUES(?,?,?)', admin, action, String(detail || '').slice(0, 300)).catch(() => {});
 const wrap = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
@@ -141,9 +166,13 @@ async function init() {
   await pool.query(`INSERT INTO prices(k,price,cost) VALUES ${rows.map((x, i) => `($${i * 3 + 1},$${i * 3 + 2},$${i * 3 + 3})`).join(',')} ON CONFLICT (k) DO NOTHING`, rows.flatMap(x => [x.key, x.price, COST[x.key] || 0]));
   if ((await getSet('prices_v2')) == null) { for (const x of rows) await run('UPDATE prices SET price=?,cost=? WHERE k=?', x.price, COST[x.key] || 0, x.key); await setSet('prices_v2', '1'); } // one-time load of the provider price list
   if ((await getSet('ledger_base')) == null) await setSet('ledger_base', String((await q('SELECT COALESCE(SUM(bal),0) n FROM users')).n - (await q('SELECT COALESCE(SUM(amt),0) n FROM tx')).n)); // lets old data start balanced
+  try { await q('SELECT last_login, last_seen FROM users LIMIT 1'); SEEN_OK = true; } catch { SEEN_OK = false; console.warn('Last-active times are OFF: run supabase/8-last-active.sql in Supabase to turn them on.'); }
+  try { await q('SELECT 1 x FROM order_holds LIMIT 1'); await q('SELECT 1 x FROM transfer_disputes LIMIT 1'); HOLDS_OK = true; } catch { HOLDS_OK = false; console.warn('Stuck-order safety net and transfer reports are OFF: run supabase/7-order-safety-and-disputes.sql in Supabase to turn them on.'); }
   try { await q('SELECT agent_status, phone FROM users LIMIT 1'); await q('SELECT agent_only, price_ind FROM prices LIMIT 1'); await q('SELECT 1 x FROM agent_apps LIMIT 1'); await q('SELECT 1 x FROM invites LIMIT 1'); }
   catch (e) { throw new Error('The database is missing the newest tables. In Supabase run supabase/1-schema.sql and then supabase/2-app-user.sql again. (' + e.message + ')'); }
   if (PRO && !(await PRO.check())) console.warn('Professional features (password reset, notifications, tickets, referrals) are OFF: run supabase/4-pro-features.sql in Supabase to turn them on.');
+  if (WT && !(await WT.check())) console.warn('Sending money between users is OFF: run supabase/5-wallet-transfers.sql in Supabase to turn it on.');
+  if (BULK && !(await BULK.check())) console.warn('Bulk agent invitations are OFF: run supabase/9-bulk-agent-invites.sql in Supabase to turn them on.');
   try { await q('SELECT 1 x FROM agent_links LIMIT 1'); LINKS_OK = true; } catch { console.warn('Agent registration links are OFF: run supabase/3-agent-links.sql in Supabase to turn them on.'); }
   if ((await getSet('ind_price_v1')) == null) { await run('UPDATE prices SET price_ind = CASE WHEN price_ind = 0 THEN GREATEST(CEIL(price * 1.5 / 50.0)::int * 50, price + 100) ELSE price_ind END'); await setSet('ind_price_v1', '1'); } // one-time: give every service a visible individual price (you can change each one in Admin -> Set Prices)
   if ((await getSet('ind_price_v2')) == null) { // one-time: move individual prices that were still on the first automatic formula (+50%) to the new tiered one. Prices you typed yourself are left alone.
@@ -194,6 +223,7 @@ const findPdf = (o, d = 0) => { // finds a PDF anywhere in the reply, whatever t
   for (const v of Object.values(o)) { const f = findPdf(v, d + 1); if (f) return f; } return null;
 };
 const pdfOf = r => r.pdf_base64 || (typeof r.pdf === 'string' && r.pdf) || (r.data && r.data.pdf_base64) || findPdf(r) || null;
+const { reason: whyFailed, adminNote } = require('./errors.js'); // professional failure messages
 const okish = r => !!r && (['success', 'successful', 'ok', 'completed', 'found'].includes(String(r.status || '').toLowerCase()) || r.success === true || String(r.response_code || '') === '00' || !!pdfOf(r) || /(generated|retrieved|verified|completed) successfully|^successful$/i.test(String(r.message || '')));
 /* Never show customers the provider's own money fields, photos or huge blobs. */
 const HIDE = new Set(['pdf_base64', 'pdf', 'photo', 'image', 'signature', 'amount_charged', 'balance_before', 'balance_after', 'amount_refunded', 'refunded', 'transaction_id', 'ticket_id', 'api_key', 'price', 'balance', 'reference', 'duplicate']);
@@ -211,6 +241,11 @@ const findRecs = (o, d = 0) => { // first list of person records anywhere in the
 };
 const findKey = (o, key, d = 0) => { if (d > 6 || !o || typeof o !== 'object') return null; for (const [k, v] of Object.entries(o)) { if (k === key && typeof v === 'string' && v.length > 200) return v.replace(/^data:image\/\w+;base64,/, ''); const f = findKey(v, key, d + 1); if (f) return f; } return null; };
 const photoOf = r => findKey(r, 'photo');
+/* A slip is "hollow" when the provider sends a PDF but every identity field (name, date of birth, gender) is empty or masked
+   ("***", "-", "N/A"). Customers complained about such slips (only the NIN and photo visible). We refund instead of charging. */
+const isMasked = v => v == null || /^([\s*\-\u2013\u2014_.]*|n\/?a|null|none|undefined)$/i.test(String(v).trim());
+const IDENT = ['firstname', 'first_name', 'surname', 'lastname', 'last_name', 'middlename', 'middle_name', 'birthdate', 'dob', 'date_of_birth', 'gender'];
+const isHollow = (base, r) => { if (base.kind !== 'slip') return false; const d = dataOf(r), ks = IDENT.filter(k => k in d); return ks.length > 0 && ks.every(k => isMasked(d[k])); };
 const prune = o => { if (!isObj(o)) return o; const out = {}; for (const [k, v] of Object.entries(o)) if (v !== null && v !== undefined && k !== 'page' && !(Array.isArray(v) && !v.length)) out[k] = v; return out; };
 const dataOf = r => { const recs = findRecs(r); if (recs) return prune(scrub(recs[0])); return prune(dataOf0(r)); };
 const dataOf0 = r => { // find the person's details wherever the provider put them
@@ -288,7 +323,7 @@ class Store extends session.Store {
 const app = express();
 app.disable('x-powered-by'); app.set('trust proxy', 1);
 app.use((req, res, next) => {
-  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+  res.set({ 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer', 'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
     'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Resource-Policy': 'same-origin',
     'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     'Cache-Control': req.path.startsWith('/api') ? 'no-store' : 'no-cache' });
@@ -315,13 +350,30 @@ app.use('/api', (req, res, next) => { // blocks requests that come from other we
 });
 app.use('/api', (req, res, next) => (req.method === 'POST' && !req.is('application/json')) ? res.status(415).json({ ok: false, msg: 'Unsupported request.' }) : next()); // JSON only (also stops cross-site form posts)
 const smallJson = express.json({ limit: '50kb', verify: (req, res, buf) => { req.raw = buf; } });
-app.use((req, res, next) => ['/api/transfer/proof', '/api/agent/apply', '/api/register'].includes(req.path) ? next() : smallJson(req, res, next)); // receipt photos are parsed later, only for logged-in users
+app.use((req, res, next) => ['/api/transfer/proof', '/api/agent/apply', '/api/register', '/api/manual/submit', '/api/bulk/preview', '/api/admin/bulkinvite/preview', '/api/admin/bulkinvite/start'].includes(req.path) ? next() : smallJson(req, res, next)); // receipt photos and uploaded invitation lists are parsed later, only for logged-in users (the admin)
 let sessionMw;
 app.use('/api', (req, res, next) => { sessionMw = sessionMw || session({ store: new Store(), secret: SECRET, resave: false, saveUninitialized: false, name: 'dv.sid',
   cookie: { httpOnly: true, sameSite: 'lax', secure: 'auto', maxAge: 30 * 864e5 } }); sessionMw(req, res, next); }); // 'auto': secure cookie on https, normal cookie on http://localhost
+/* Last login / last active (needs supabase/8-last-active.sql). Activity is written at most once every 5 minutes per person, so it costs almost nothing. */
+let SEEN_OK = false; const seenAt = new Map();
+let seenTry = 0;
+const seenCheck = async () => { // after the owner runs 8-last-active.sql the site notices within a minute, with no restart or redeploy
+  if (SEEN_OK || Date.now() - seenTry < 60e3) return SEEN_OK; seenTry = Date.now();
+  try { await q('SELECT last_login, last_seen FROM users LIMIT 1'); SEEN_OK = true; } catch { SEEN_OK = false; }
+  return SEEN_OK;
+};
+const touch = async (uid, login) => {
+  if (!(await seenCheck())) return;
+  try {
+    if (login) { seenAt.set(uid, Date.now()); await run('UPDATE users SET last_login=now(), last_seen=now() WHERE id=?', uid); }
+    else if (Date.now() - (seenAt.get(uid) || 0) > 5 * 60e3) { seenAt.set(uid, Date.now()); await run('UPDATE users SET last_seen=now() WHERE id=?', uid); }
+    if (seenAt.size > 5000) seenAt.clear();
+  } catch (e) { console.error('touch', e.message); }
+};
 const auth = wrap(async (req, res, next) => {
   const u = req.session.uid && await q('SELECT id,name,email,bal,active,totp_on,agent_status,phone FROM users WHERE id=?', req.session.uid);
   if (!u || !u.active) { if (u) req.session.destroy(() => {}); return res.status(401).json({ ok: false, auth: false }); }
+  await touch(u.id, false);
   req.user = { ...u, admin: isAdmin(u.email), staff: u.agent_status === 'staff' && !isAdmin(u.email), agent: isAdmin(u.email) || u.agent_status === 'approved' || u.agent_status === 'staff' }; next(); // 'staff' = a worker: provider price, no admin pages
 });
 const adminOnly = (req, res, next) => req.user.admin ? next() : res.status(403).json({ ok: false, msg: 'Only the super admin can do this.' });
@@ -335,12 +387,18 @@ async function linkState(tok) { // 'ok' | 'used' | 'expired' | 'revoked' | 'inva
   return !l ? 'invalid' : l.used_at ? 'used' : l.revoked_at ? 'revoked' : l.gone ? 'expired' : 'ok';
 }
 const LINK_MSG = { used: 'This registration link has already been used. Each link works for one person only. Please ask for a new link.', expired: 'This registration link has expired. Please ask for a new link.', revoked: 'This registration link was cancelled. Please ask for a new link.', invalid: 'This registration link is not valid. Please check that you copied all of it, or ask for a new link.' };
-app.post('/api/agentlink/check', limit('alchk', 40, 10 * 60e3), wrap(async (req, res) => { const st = await linkState(linkTok(req.body.token)); res.json({ ok: true, valid: st === 'ok', msg: st === 'ok' ? '' : LINK_MSG[st] }); }));
+async function linkBind(tok) { // an emailed invitation is tied to one address: returns { email, business }, or null for a plain link
+  if (!BULK || !(await BULK.ready())) return null;
+  const l = await q('SELECT email,business FROM agent_links WHERE token=?', tok); return l && l.email ? { email: String(l.email).toLowerCase(), business: l.business || '' } : null;
+}
+const maskEmail = e => { const [l, d] = String(e).split('@'); return (l || '').slice(0, 2) + '***@' + (d || ''); };
+app.post('/api/agentlink/check', limit('alchk', 40, 10 * 60e3), wrap(async (req, res) => { const tok = linkTok(req.body.token), st = await linkState(tok), b = st === 'ok' ? await linkBind(tok) : null; res.json({ ok: true, valid: st === 'ok', msg: st === 'ok' ? '' : LINK_MSG[st], email: b ? b.email : '', business: b ? b.business : '' }); }));
 app.post('/api/register', limit('reg', 10, 15 * 60e3), express.json({ limit: '4mb' }), wrap(async (req, res) => {
   if (req.body.website) return res.json({ ok: false, msg: 'Could not create the account.' }); // hidden trap field: only bots fill it in
   const c = await cfgAll(), mode = c.reg_mode || 'open', ltok = linkTok(req.body.agentToken);
   if (ltok) { const st = await linkState(ltok); if (st !== 'ok') return res.json({ ok: false, msg: LINK_MSG[st] }); } // never quietly register someone as a normal customer when they came from an agent link
   const email = String(req.body.email || '').trim().toLowerCase(), pass = String(req.body.pass || ''), phone = normPhone(req.body.phone);
+  const bind = ltok ? await linkBind(ltok) : null; if (bind && bind.email !== email) return res.json({ ok: false, msg: 'This invitation was made for ' + maskEmail(bind.email) + '. Please register with that same email address.' }); // an emailed invitation only works for the address it was sent to
   const invite = String(req.body.invite || '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '').slice(0, 20), bypass = isAdmin(email) || !!ltok; // the admin address, or someone holding a valid agent link, can always register
   if (!bypass && mode === 'closed') return res.json({ ok: false, msg: 'New registrations are closed right now. Please contact support.' });
   if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 120) return res.json({ ok: false, msg: 'Enter a valid email address.' });
@@ -380,9 +438,25 @@ app.post('/api/register', limit('reg', 10, 15 * 60e3), express.json({ limit: '4m
     if (e.code === '23505') return res.json({ ok: false, msg: /phone/.test(String(e.constraint || e.detail)) ? 'That phone number is already registered.' : 'That email already has an account.' });
     throw e;
   }
-  await regen(req); req.session.uid = id; if (PRO) await PRO.onRegister(req, id, { email, name: String(req.body.name || '').trim(), ref: req.body.ref });
+  await regen(req); req.session.uid = id; await touch(id, true); if (PRO) await PRO.onRegister(req, id, { email, name: String(req.body.name || '').trim(), ref: req.body.ref });
+  if (ap) await agentApplied(req, id, String(req.body.name || '').trim(), email, ap);
+  if ((await getSet('signup_alert')) !== '0') await alertAdmin('signup', 'New sign-up: ' + email, { title: 'New account created', intro: (String(req.body.name || '').trim() || email) + ' just created an account' + (ap ? ' and applied to become an agent.' : '.'), lines: ['Email: ' + email, 'Phone: ' + (phone || '-'), req.body.ref ? 'Invited by a referral link' : '', 'Total users now: ' + (await q('SELECT COUNT(*) n FROM users')).n], hash: '/a/users', req });
   res.json({ ok: true, agentPending: !!ap });
 }));
+/* ---------- two-step login recovery codes (needs supabase/6-recovery-codes.sql; until then two-step login works as before) ---------- */
+const RC = { ok: false, at: 0 };
+async function rcReady() { if (RC.ok) return true; if (Date.now() - RC.at < 30000) return false; RC.at = Date.now(); try { await q('SELECT 1 x FROM recovery_codes LIMIT 1'); RC.ok = true; } catch { RC.ok = false; } return RC.ok; }
+const rcNorm = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const isRecoveryShape = c => /^[A-Z2-7]{10}$/.test(rcNorm(c)) && !/^\d{6}$/.test(String(c).replace(/\s/g, ''));
+const rcHash = (uid, c) => crypto.createHash('sha256').update('rc:' + uid + ':' + rcNorm(c)).digest('hex');
+async function rcUse(uid, c) { if (!(await rcReady())) return false; return (await run('UPDATE recovery_codes SET used_at=now() WHERE uid=? AND hash=? AND used_at IS NULL', uid, rcHash(uid, c))).changes === 1; }
+async function rcLeft(uid) { if (!(await rcReady())) return 0; return (await q('SELECT COUNT(*) n FROM recovery_codes WHERE uid=? AND used_at IS NULL', uid)).n; }
+async function rcMake(uid) { // replaces any old codes with 8 new ones; the plain codes are returned ONCE and never stored
+  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567', codes = [];
+  while (codes.length < 8) { const b = crypto.randomBytes(10); let c = ''; for (let i = 0; i < 10; i++) c += A[b[i] % 32]; if (!codes.includes(c)) codes.push(c); }
+  await tx(async X => { await X.run('DELETE FROM recovery_codes WHERE uid=?', uid); for (const c of codes) await X.run('INSERT INTO recovery_codes(uid,hash) VALUES(?,?)', uid, rcHash(uid, c)); });
+  return codes.map(c => c.slice(0, 5) + '-' + c.slice(5));
+}
 const DUMMY = bcrypt.hashSync('x', 10);
 app.post('/api/login', limit('login', 10, 15 * 60e3), wrap(async (req, res) => {
   const email = String(req.body.email || '').trim().toLowerCase().slice(0, 120);
@@ -393,26 +467,35 @@ app.post('/api/login', limit('login', 10, 15 * 60e3), wrap(async (req, res) => {
   if (!u.active) return res.json({ ok: false, msg: 'This account has been suspended. Contact support.' });
   if (u.totp_on) {
     const code = String(req.body.code || '').replace(/\s/g, '');
-    if (!code) return res.json({ ok: false, needCode: true, msg: 'Enter the 6-digit code from your authenticator app.' });
-    const st = totpCheck(u.totp_secret, code, u.totp_last);
-    if (!st) return res.json({ ok: false, needCode: true, msg: 'That code is wrong or has expired. Try the next code.' });
-    await run('UPDATE users SET totp_last=? WHERE id=?', st, u.id);
+    if (!code) return res.json({ ok: false, needCode: true, msg: 'Enter the 6-digit code from your authenticator app. If you lost your phone, enter one of your recovery codes instead.' });
+    if (isRecoveryShape(code)) { // a one-time recovery code (for someone who lost their phone) works instead of the authenticator code, once
+      if (!(await rcUse(u.id, code))) return res.json({ ok: false, needCode: true, msg: 'That recovery code is wrong or was already used.' });
+      const left = await rcLeft(u.id);
+      try { if (PRO) await PRO.notify(u.id, 'security', 'Recovery code used', 'A recovery code was used to sign in to your account. You have ' + left + ' left. If this was not you, change your password now.', '#/profile'); } catch {}
+      await audit(u.email, '2fa_recovery_login', 'signed in with a recovery code, ' + left + ' left'); await tellUser(u.id, 'security', 'Recovery code used', 'You signed in with a recovery code. ' + left + ' left.', '#/profile', 'A recovery code was used on your account', { title: 'A recovery code was used', intro: 'Someone signed in to your DEBONE account with one of your recovery codes. You have <b>' + left + '</b> left.', lines: ['If this was you, no action is needed. If not, change your password now and contact support.'] });
+    } else {
+      const st = totpCheck(u.totp_secret, code, u.totp_last);
+      if (!st) return res.json({ ok: false, needCode: true, msg: 'That code is wrong or has expired. Try the next code.' });
+      await run('UPDATE users SET totp_last=? WHERE id=?', st, u.id);
+    }
   }
-  await regen(req); req.session.uid = u.id;
-  if (isAdmin(u.email)) req.session.cookie.maxAge = 12 * 36e5; // admin sessions end after 12 hours
+  await regen(req); req.session.uid = u.id; await touch(u.id, true);
+  if (req.body.remember === false) req.session.cookie.maxAge = null; // "Remember me" unticked: the cookie ends when the browser closes (the server also drops it after a day)
+  else if (isAdmin(u.email)) req.session.cookie.maxAge = 12 * 36e5; // admin sessions end after 12 hours
+  if (req.body.remember === false && isAdmin(u.email)) req.session.cookie.maxAge = null;
   res.json({ ok: true });
 }));
 app.post('/api/logout', (req, res) => req.session.destroy(() => res.clearCookie('dv.sid').json({ ok: true })));
 app.post('/api/public', wrap(async (req, res) => { const c = await cfgAll(); res.json({ whatsapp: c.whatsapp || E.WHATSAPP || '', regMode: c.reg_mode || 'open', states: STATES, ...(PRO ? await PRO.publicInfo() : {}) }); }));
 const bankAccounts = c => [1, 2].map(i => ({ bank: c['bank' + i + '_bank'] || E['BANK' + i + '_BANK'] || '', name: c['bank' + i + '_name'] || E['BANK' + i + '_NAME'] || '', number: c['bank' + i + '_number'] || E['BANK' + i + '_NUMBER'] || '' })).filter(b => b.bank && b.number);
 app.post('/api/me', auth, wrap(async (req, res) => {
-  const [rows, t, pend, c] = await Promise.all([all('SELECT k,price,price_ind,cost,active,agent_only FROM prices'),
+  const [rows, t, pend, c, SP] = await Promise.all([all('SELECT k,price,price_ind,cost,active,agent_only FROM prices'),
     q("SELECT COALESCE(SUM(CASE WHEN status='credited' THEN amt END),0) funded, -COALESCE(SUM(CASE WHEN status!='credited' THEN amt END),0) spent FROM tx WHERE uid=?", req.user.id),
-    q("SELECT COUNT(*) n FROM reqs WHERE uid=? AND status='pending'", req.user.id), cfgAll()]);
+    q("SELECT COUNT(*) n FROM reqs WHERE uid=? AND status='pending'", req.user.id), cfgAll(), req.user.staff || req.user.admin ? staffPrices() : {}]);
   const P = Object.fromEntries(rows.map(r => [r.k, r])), { id, name, email, bal: b, admin, phone } = req.user;
-  res.json({ ok: true, ...(PRO ? await PRO.meInfo(req.user) : {}), vtu: (await VTU.cfgOn()), user: { id, name, email, bal: b, admin, phone, agentStatus: admin || req.user.staff ? 'approved' : req.user.agent_status, agent: req.user.agent, staff: !!req.user.staff }, whatsapp: c.whatsapp || E.WHATSAPP || '', paystack: !!E.PAYSTACK_SECRET, paystackLive: paystackLive(c), bankReady: bankAccounts(c).length > 0, passFee: PASS_FEE, twofa: !!req.user.totp_on, funded: t.funded, spent: t.spent, pending: pend.n,
-    services: Object.values(S).map(sv => ({ key: sv.key, group: sv.group, label: sv.label, fields: sv.fields, kind: sv.kind, choices: choicesFor(sv), optional: sv.optional || [], agentOnly: !!P[sv.key].agent_only, locked: !!P[sv.key].agent_only && !req.user.agent, active: !!P[sv.key].active, price: priceView(P[sv.key], req.user), agentPrice: (req.user.admin || req.user.agent) ? agentOf(P[sv.key]) : priceView(P[sv.key], req.user), indPrice: (req.user.admin || req.user.agent) ? indOf(P[sv.key]) : priceView(P[sv.key], req.user), // customers never receive the agent price
-      ...(admin ? { sell: P[sv.key].price, sellInd: indOf(P[sv.key]), cost: P[sv.key].cost } : {}) })) });
+  res.json({ ok: true, ...(PRO ? await PRO.meInfo(req.user) : {}), vtu: (await VTU.cfgOn()), user: { id, name, email, bal: b, admin, phone, agentStatus: admin || req.user.staff ? 'approved' : req.user.agent_status, agent: req.user.agent, staff: !!req.user.staff }, whatsapp: c.whatsapp || E.WHATSAPP || '', paystack: !!E.PAYSTACK_SECRET, paystackLive: paystackLive(c), bankOn: bankLive(c), bankReady: bankAccounts(c).length > 0, passFee: PASS_FEE, twofa: !!req.user.totp_on, funded: t.funded, spent: t.spent, needsFunding: !req.user.admin && !req.user.staff && !(await q("SELECT 1 x FROM tx WHERE uid=? AND amt>0 AND status='credited' AND svc LIKE 'Wallet funding%' LIMIT 1", req.user.id)), pending: pend.n,
+    services: Object.values(S).map(sv => ({ key: sv.key, group: sv.group, label: sv.label, fields: sv.fields, kind: sv.kind, choices: choicesFor(sv), optional: sv.optional || [], agentOnly: !!P[sv.key].agent_only, locked: !!P[sv.key].agent_only && !req.user.agent, active: !!P[sv.key].active, price: priceView(P[sv.key], req.user, staffSet(SP, sv.key)), agentPrice: (req.user.admin || req.user.agent) ? agentOf(P[sv.key]) : priceView(P[sv.key], req.user), indPrice: (req.user.admin || req.user.agent) ? indOf(P[sv.key]) : priceView(P[sv.key], req.user), // customers never receive the agent price
+      ...(admin ? { sell: P[sv.key].price, sellInd: indOf(P[sv.key]), cost: P[sv.key].cost, sellStaff: staffSet(SP, sv.key), staffPrice: staffOf(P[sv.key], staffSet(SP, sv.key)) } : {}) })) });
 }));
 app.post('/api/profile', auth, wrap(async (req, res) => {
   if (req.body.name != null) await run('UPDATE users SET name=? WHERE id=?', String(req.body.name).trim().slice(0, 80), req.user.id);
@@ -451,16 +534,33 @@ app.post('/api/2fa/enable', auth, limit('2fa', 10, 15 * 60e3), wrap(async (req, 
   if (u.totp_on || !u.totp_secret) return res.json({ ok: false, msg: 'Start the setup first.' });
   const st = totpCheck(u.totp_secret, String(req.body.code || '').replace(/\s/g, ''), 0);
   if (!st) return res.json({ ok: false, msg: 'That code is wrong. Check the time on your phone and try again.' });
-  await run('UPDATE users SET totp_on=1,totp_last=? WHERE id=?', st, req.user.id); await audit(req.user.email, '2fa_enabled', 'two-step login turned on');
-  res.json({ ok: true, msg: 'Two-step login is on. You will need a code every time you sign in.' });
+  await run('UPDATE users SET totp_on=1,totp_last=? WHERE id=?', st, req.user.id); await audit(req.user.email, '2fa_enabled', 'two-step login turned on'); await tellUser(req.user.id, 'security', 'Two-step login turned on', 'Your account now asks for an authenticator code at sign-in.', '#/profile', 'Two-step login is now on', { title: 'Two-step login turned on', intro: 'Two-step login was just turned on for your DEBONE account.', lines: ['If this was not you, change your password and contact support now.'] });
+  let codes = null; try { if (await rcReady()) codes = await rcMake(req.user.id); } catch (e) { console.error('recovery codes', e.message); }
+  res.json({ ok: true, codes, msg: 'Two-step login is on. You will need a code every time you sign in.' });
 }));
 app.post('/api/2fa/disable', auth, limit('2fa', 10, 15 * 60e3), wrap(async (req, res) => {
   const u = await q('SELECT pass,totp_secret,totp_on,totp_last FROM users WHERE id=?', req.user.id);
   if (!u.totp_on) return res.json({ ok: false, msg: 'Two-step login is not on.' });
   if (!(await bcrypt.compare(String(req.body.pass || ''), u.pass))) return res.json({ ok: false, msg: 'Your password is wrong.' });
-  if (!totpCheck(u.totp_secret, String(req.body.code || '').replace(/\s/g, ''), u.totp_last)) return res.json({ ok: false, msg: 'That code is wrong or expired.' });
-  await run('UPDATE users SET totp_on=0,totp_secret=NULL,totp_last=0 WHERE id=?', req.user.id); await audit(req.user.email, '2fa_disabled', 'two-step login turned off');
+  const dc = String(req.body.code || '').replace(/\s/g, '');
+  if (isRecoveryShape(dc)) { if (!(await rcUse(req.user.id, dc))) return res.json({ ok: false, msg: 'That recovery code is wrong or was already used.' }); }
+  else if (!totpCheck(u.totp_secret, dc, u.totp_last)) return res.json({ ok: false, msg: 'That code is wrong or expired.' });
+  await run('UPDATE users SET totp_on=0,totp_secret=NULL,totp_last=0 WHERE id=?', req.user.id); await audit(req.user.email, '2fa_disabled', 'two-step login turned off'); await tellUser(req.user.id, 'security', 'Two-step login turned off', 'Your account no longer asks for an authenticator code.', '#/profile', 'Two-step login was turned off', { title: 'Two-step login turned off', intro: 'Two-step login was just turned off on your DEBONE account.', lines: ['If this was not you, change your password and contact support now.'] });
+  try { if (await rcReady()) await run('DELETE FROM recovery_codes WHERE uid=?', req.user.id); } catch {}
   res.json({ ok: true, msg: 'Two-step login is off.' });
+}));
+
+app.post('/api/2fa/recovery/status', auth, wrap(async (req, res) => res.json({ ok: true, ready: await rcReady(), on: !!req.user.totp_on, left: req.user.totp_on ? await rcLeft(req.user.id) : 0 })));
+app.post('/api/2fa/recovery/new', auth, limit('2fa', 10, 15 * 60e3), wrap(async (req, res) => { // a fresh set of 8 codes; the old ones stop working. Needs the password and a current authenticator code
+  if (!(await rcReady())) return res.json({ ok: false, msg: 'Recovery codes are being set up. Please try again later.' });
+  const u = await q('SELECT pass,totp_secret,totp_on,totp_last FROM users WHERE id=?', req.user.id);
+  if (!u.totp_on) return res.json({ ok: false, msg: 'Turn on two-step login first.' });
+  if (typeof req.body.pass !== 'string' || !(await bcrypt.compare(req.body.pass, u.pass))) return res.json({ ok: false, msg: 'Your password is wrong.' });
+  const st = totpCheck(u.totp_secret, String(req.body.code || '').replace(/\s/g, ''), u.totp_last);
+  if (!st) return res.json({ ok: false, msg: 'That authenticator code is wrong or expired.' });
+  if (!(await run('UPDATE users SET totp_last=? WHERE id=? AND totp_last<?', st, req.user.id, st)).changes) return res.json({ ok: false, msg: 'That code was just used. Wait for the next code.' });
+  const codes = await rcMake(req.user.id); await audit(req.user.email, '2fa_recovery_new', 'new recovery codes made'); await tellUser(req.user.id, 'security', 'New recovery codes made', 'Your old recovery codes no longer work.', '#/profile', 'New recovery codes were made', { title: 'New recovery codes made', intro: 'A new set of recovery codes was made for your account. The old ones no longer work.', lines: ['If this was not you, change your password and contact support now.'] });
+  res.json({ ok: true, codes, msg: 'New recovery codes made. The old ones no longer work.' });
 }));
 
 /* ---------- agent verification ---------- */
@@ -494,6 +594,7 @@ app.post('/api/agent/apply', auth, limit('agent', 15, 60 * 60e3), express.json({
     await X.run("UPDATE users SET agent_status='pending' WHERE id=?", req.user.id);
   });
   await audit('system', 'agent_application', req.user.email + ': ' + ap.business);
+  await agentApplied(req, req.user.id, req.user.name, req.user.email, ap);
   res.json({ ok: true, status: 'pending' });
 }));
 
@@ -506,7 +607,7 @@ async function runBvnRet(req, res, base, f, price) {
   const phone = normPhone(f.phone);
   if (!phone) { await refund(req.user.id, price); return res.json({ ok: false, msg: 'Enter a valid 11-digit Nigerian mobile number, like 08012345678.', bal: await bal(req.user.id) }); }
   const slip = f.slip_type || 'none', fn = (f.first_name || '').trim(), ln = (f.last_name || '').trim();
-  const fail = async msg => { await refund(req.user.id, price); await log(req.user.id, base.label, -price, 'charged'); await log(req.user.id, base.label, price, 'refunded'); return res.json({ ok: false, msg: msg + ' You were not charged.', bal: await bal(req.user.id) }); };
+  const fail = async msg => { await refund(req.user.id, price); await log(req.user.id, base.label, -price, 'charged'); await log(req.user.id, base.label, price, 'refunded'); const note = msg.indexOf(' [Admin only:'), at = note < 0 ? msg.length : note; return res.json({ ok: false, msg: msg.slice(0, at) + ' You were not charged.' + msg.slice(at), bal: await bal(req.user.id) }); };
   if (!!fn !== !!ln) { await refund(req.user.id, price); return res.json({ ok: false, msg: 'Enter both the first name and the last name, or leave both empty.', bal: await bal(req.user.id) }); }
   const body = { phone, ...(slip !== 'none' ? { slip_type: slip } : {}), ...(fn ? { first_name: fn, last_name: ln } : {}) };
   let r = await vp(base.url, body), d = isObj(r.data) ? r.data : {};
@@ -528,7 +629,7 @@ async function runBvnRet(req, res, base, f, price) {
   }
   if (r.success && st === 'pending') { // rare: the answer is not ready yet. The money stays held and the customer tracks it under My Requests (free to check)
     const ref = d.transaction_id || ''; 
-    if (!ref) { await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, 'REVIEW', price, 'review', phone + '|' + slip); await log(req.user.id, base.label, -price, 'submitted'); await audit('system', 'request_without_id', base.label + ' for ' + req.user.email + ': pending with no request id'); return res.json({ ok: true, submitted: true, msg: 'Request submitted and under review. Track it under My Requests.', bal: await bal(req.user.id) }); }
+    if (!ref) { await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, 'REVIEW', price, 'review', phone + '|' + slip); await alertAdmin('review', 'Order needs review: ' + base.label, { title: 'Order needs manual review', intro: (req.user.name || req.user.email) + ' paid for ' + base.label + ' but the provider gave no clear answer. The money is held.', lines: ['Customer: ' + req.user.email, 'Amount held: ' + N0(price)], hash: '/a/requests', req }); await log(req.user.id, base.label, -price, 'submitted'); await audit('system', 'request_without_id', base.label + ' for ' + req.user.email + ': pending with no request id'); return res.json({ ok: true, submitted: true, msg: 'Request submitted and under review. Track it under My Requests.', bal: await bal(req.user.id) }); }
     await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, String(ref), price, 'pending', phone + '|' + slip);
     await log(req.user.id, base.label, -price, 'submitted');
     return res.json({ ok: true, submitted: true, msg: 'Your request is still being processed. Track it under My Requests. Checking is free.', bal: await bal(req.user.id) });
@@ -539,35 +640,44 @@ async function runBvnRet(req, res, base, f, price) {
   if (/paused|too many/i.test(msg)) return await fail('This service is busy right now. Please try again later.');
   if (reason === 'unavailable' || /unavailable|temporar/i.test(msg) || top === 'error' || !r.success && !msg) return await fail('This service is temporarily unavailable. Please try again later.');
   console.log(new Date().toISOString(), 'bvn_retrieval reply -> success:', r.success, '| status:', st || top, '| message:', msg.slice(0, 80));
-  return await fail(msg ? 'Could not complete this check.' : 'No reply from the provider.');
+  return await fail(whyFailed(r) + adminNote(r, req.user.admin));
 }
-app.post('/api/run', auth, proGate, limit('run', 40, 60e3), wrap(async (req, res) => {
-  const base = S[req.body.service]; if (!base) return res.json({ ok: false, msg: 'Unknown service.' });
+async function runService(req, res) { // one lookup / request; used by the normal form (/api/run) and by bulk upload (bulk-run.js)
+  const base = Object.prototype.hasOwnProperty.call(S, String(req.body.service)) ? S[req.body.service] : null; if (!base) return res.json({ ok: false, msg: 'Unknown service.' });
   const pr0 = await px(base.key);
   if (!pr0.active) return res.json({ ok: false, msg: 'This service is switched off right now.' });
   if (pr0.agent_only && !req.user.agent) return res.json({ ok: false, locked: true, msg: 'This service is currently restricted to verified agents. Apply under Agent Verification to use it.' });
   const v = clean(base, req.body.f); if (v.err) return res.json({ ok: false, msg: v.err });
   const price = await priceFor(base.key, req.user), lock = lockKey(req.user.id + '|' + base.key + '|' + JSON.stringify(v.out));
   if (!(await getLock(lock))) return res.json({ ok: false, msg: 'This request is already being processed.' });
-  let debited = false, settled = false;
+  let debited = false, settled = false, hid = 0;
   try {
-    if (!(await charge(req.user.id, price))) return res.json({ ok: false, msg: 'Not enough balance. Fund your wallet first.', bal: await bal(req.user.id) });
+    hid = await chargeH(req.user.id, price, base.label); if (!hid) return res.json({ ok: false, msg: 'Not enough balance. Fund your wallet first.', bal: await bal(req.user.id) });
     debited = true;
     if (base.kind === 'bvnret') { settled = true; return await runBvnRet(req, res, base, v.out, price); }
     const r = await vp(base.url, base.kind === 'lookup' ? { service: base.key, ...v.out } : v.out);
     const st = r.status || 'error', good = okish(r), low = !good && (r.response_code === '04' || /insufficient/i.test(String(r.message || '')));
     if (!good) console.log(new Date().toISOString(), 'provider reply for', base.key, '-> status:', r.status, '| code:', r.response_code, '| message:', String(r.message || '').slice(0, 80), '| fields:', Object.keys(r).join(','));
-    if (good || pdfOf(r) || /success/i.test(String(r.message || ''))) await archive(req.user, base, v, r, good ? 'success' : 'needs review', price);
+    const hollow = isHollow(base, r); // masked / empty slip: kept for the admin only, never shown to the customer
+    // async requests (personalisation, IPE, validation) are only saved when they COMPLETE (see checkReq); saving the 'pending' submit reply made a fake "Record found" result appear in My Results
+    if (base.kind !== 'async' && (good || pdfOf(r) || /success/i.test(String(r.message || '')))) await archive(req.user, base, v, r, good && !hollow ? 'success' : 'needs review', price);
     const fail = async msg => { settled = true; await refund(req.user.id, price); await log(req.user.id, base.label, -price, 'charged'); await log(req.user.id, base.label, price, 'refunded'); return res.json({ ok: false, msg, bal: await bal(req.user.id) }); };
+    if (hollow && good) { // masked / empty slip: the provider already charged us, so do NOT refund automatically. Hold the money and flag it; the admin refunds the customer (Admin -> Requests) once the provider has refunded us or sent a good slip.
+      settled = true;
+      await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, 'REVIEW', price, 'review', Object.values(v.out)[0] || ''); await alertAdmin('review', 'Order needs review: ' + base.label, { title: 'Order needs manual review', intro: (req.user.name || req.user.email) + ' paid for ' + base.label + ' but the provider gave no clear answer. The money is held.', lines: ['Customer: ' + req.user.email, 'Amount held: ' + N0(price)], hash: '/a/requests', req });
+      await log(req.user.id, base.label, -price, 'submitted');
+      await audit('system', 'hollow_slip', base.label + ' for ' + req.user.email + ': provider returned a masked or empty record. Money held for review; ask the provider for a refund, then refund the customer under Requests.');
+      return res.json({ ok: true, submitted: true, msg: 'The record for this NIN came back with its details hidden, so we are checking it with our provider. Your payment is safe and held. Track it under My Requests; we will send a good slip or return your money.', bal: await bal(req.user.id) });
+    }
     const down = !good && !low && (['02', '03', '07', '09'].includes(String(r.response_code)) || /rate limit|temporarily unavailable|switched off/i.test(String(r.message || '')));
     if (down) { await audit('system', 'provider_unavailable', base.label + ': code ' + (r.response_code || '-') + ' ' + String(r.message || '').slice(0, 120)); return await fail('This service is temporarily unavailable. You were not charged. Please try again later.' + (req.user.admin ? ' [Admin only: provider replied "' + String(r.message || r.response_code).slice(0, 120) + '"]' : '')); }
     if (low) { await audit('system', 'provider_balance', base.label + ': provider wallet may be low'); return await fail('This service is temporarily unavailable. You were not charged. Please try again later.' + (req.user.admin ? ' [Admin only: provider replied "' + String(r.message || r.response_code || 'insufficient balance').slice(0, 120) + '". Fund your verifyplatform wallet.]' : '')); }
     if (base.kind === 'async') {
       const first = String(Object.values(v.out)[0] || ''), ref = r.transaction_id || r.ticket_id || (r.data && (r.data.transaction_id || r.data.ticket_id)) || (base.trackRef ? first : null); // IPE/personalisation can be tracked by tracking ID
-      if (!(good || st === 'pending')) return await fail((r.message || 'Request was rejected.') + ' You were not charged.');
+      if (!(good || st === 'pending')) return await fail(whyFailed(r) + ' You were not charged.' + adminNote(r, req.user.admin));
       settled = true;
       if (!ref) { // provider accepted it but gave no request id: keep the money, flag it, never lose it silently
-        await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, 'REVIEW', price, 'review', first);
+        await run('INSERT INTO reqs(uid,svc,label,ref,price,status,input) VALUES(?,?,?,?,?,?,?)', req.user.id, base.key, base.label, 'REVIEW', price, 'review', first); await alertAdmin('review', 'Order needs review: ' + base.label, { title: 'Order needs manual review', intro: (req.user.name || req.user.email) + ' paid for ' + base.label + ' but the provider gave no clear answer. The money is held.', lines: ['Customer: ' + req.user.email, 'Amount held: ' + N0(price)], hash: '/a/requests', req });
         await log(req.user.id, base.label, -price, 'submitted'); await audit('system', 'request_without_id', base.label + ' for ' + req.user.email + ': accepted by provider but no request id returned');
         return res.json({ ok: true, submitted: true, msg: 'Request submitted and under review. Track it under My Requests.', bal: await bal(req.user.id) });
       }
@@ -576,21 +686,35 @@ app.post('/api/run', auth, proGate, limit('run', 40, 60e3), wrap(async (req, res
       return res.json({ ok: true, submitted: true, msg: 'Request submitted. Track it under My Requests.', bal: await bal(req.user.id) });
     }
     const found = good, charged = base.kind === 'lookup' && (st === 'not_found' || String(r.response_code) === '01') && !r.refunded;
-    if (!found && !charged) return await fail((r.message || 'Could not complete this check.') + ' You were not charged.' + (req.user.admin ? (st === 'error' && !r.message ? ' [Admin only: no reply from the provider. Check VP_API_KEY and your internet connection.]' : ' [Admin only: provider status=' + r.status + ', code=' + r.response_code + ']') : ''));
+    if (!found && !charged) return await fail(whyFailed(r) + ' You were not charged.' + adminNote(r, req.user.admin));
     settled = true; await log(req.user.id, base.label, -price, found ? 'success' : 'no record');
-    if (!found) return res.json({ ok: false, msg: 'No record found for these details. The fee applies.', bal: await bal(req.user.id) });
+    if (!found) return res.json({ ok: false, msg: 'No record was found for these details. Please check them before trying again. The fee applies because the search was carried out.' + adminNote(r, req.user.admin), bal: await bal(req.user.id) });
     const pdf = pdfOf(r); let notice;
     if (base.kind === 'slip' && !pdf) { notice = 'Your payment went through and the slip was generated, but the file did not reach us. Support has been alerted and will send it to you.'; await audit('system', 'slip_without_file', base.label + ' for ' + req.user.email); }
     res.json({ ok: true, data: dataOf(r), photo: photoOf(r), pdf, notice, bal: await bal(req.user.id) });
-  } catch (e) { if (debited && !settled) await refund(req.user.id, price).catch(() => {}); throw e; } finally { await freeLock(lock); }
-}));
+  } catch (e) { if (debited && !settled) await refund(req.user.id, price).catch(() => {}); throw e; } finally { await holdClose(hid); await freeLock(lock); }
+}
+app.post('/api/run', auth, proGate, limit('run', 40, 60e3), wrap(runService));
 
 /* ---------- agency requests (IPE, validation, personalisation) ---------- */
 const COOLDOWN = E.REQ_CHECK_COOLDOWN != null && E.REQ_CHECK_COOLDOWN !== '' ? Number(E.REQ_CHECK_COOLDOWN) : 120; // seconds between customer checks of one request
 const checkedAgo = row => row.checked ? (Date.now() - new Date(row.checked).getTime()) / 1000 : Infinity;
-async function checkReq(row, force) {
+/* Automatic re-check: every pending request is asked about again by itself about every 30 minutes (REQ_AUTO_MINUTES), so nobody has to press Check.
+   It runs from the scheduled job AND whenever a customer / the admin opens their requests list (so it still works when the outside cron only runs once a day). */
+const AUTO_MIN = Math.min(720, Math.max(5, Math.floor(Number(E.REQ_AUTO_MINUTES) || 30)));
+async function sweepReqs(uid, max, budgetMs) {
+  const out = { checked: 0, done: 0 }, t0 = Date.now(); if (Date.now() < providerBusyUntil) return out;
+  const rows = await all("SELECT * FROM reqs WHERE status='pending' AND at < now() - interval '1 minute' AND (checked IS NULL OR checked < now() - interval '" + AUTO_MIN + " minute')" + (uid ? ' AND uid=?' : '') + ' ORDER BY COALESCE(checked, at) LIMIT ' + (max | 0), ...(uid ? [uid] : []));
+  for (const r of rows) {
+    if (Date.now() < providerBusyUntil || Date.now() - t0 > budgetMs) break;
+    const claim = await run("UPDATE reqs SET checked=now() WHERE id=? AND status='pending' AND (checked IS NULL OR checked < now() - interval '" + AUTO_MIN + " minute')", r.id); if (!claim.changes) continue; // someone else is checking this one right now
+    try { const o = await checkReq(r, true); out.checked++; if (o && (o.status === 'completed' || o.status === 'failed')) out.done++; } catch (e) { console.error('auto-check', r.id, e.message); }
+  }
+  return out;
+}
+async function checkReq(row, force, admin) {
   if (row.status === 'completed') return { status: 'completed', ...JSON.parse(row.result) };
-  if (row.status === 'failed') return { status: 'failed', msg: 'This request failed and your money was returned.' };
+  if (row.status === 'failed') { let why = ''; try { why = JSON.parse(row.result).why || ''; } catch {} return { status: 'failed', msg: (why ? why + ' ' : 'This request failed. ') + 'Your money was returned.' }; }
   if (row.status === 'review' || row.ref === 'REVIEW') return { status: 'pending', msg: 'This request is being reviewed by our team. We will update you shortly.' };
   if (VTU.isVtu(row.svc)) return VTU.check(row, force); // data, TV, electricity and exam-pin orders are checked with their own provider
   const sb = row.svc === 'ipe' ? { trackingID: row.input || row.ref }
@@ -606,23 +730,25 @@ async function checkReq(row, force) {
   const pdf = pdfOf(r), d = r.data && typeof r.data === 'object' && !Array.isArray(r.data) ? r.data : null;
   const hasData = !!d && Object.keys(d).some(k => !['status', 'transaction_id', 'ticket_id'].includes(k));
   if (/fail|reject|declin|suspend|block|invalid|cancel/.test(s || top)) {
-    await tx(async X => { if ((await X.run("UPDATE reqs SET status='failed' WHERE id=? AND status IN ('pending','review')", row.id)).changes) { await refund(row.uid, row.price, X); await log(row.uid, row.label, row.price, 'refunded', X); } });
-    return { status: 'failed', msg: 'This request failed and your money was returned.' };
+    const why = whyFailed(r, 'The provider could not process this request. Please check the details you submitted.');
+    await tx(async X => { if ((await X.run("UPDATE reqs SET status='failed',result=? WHERE id=? AND status IN ('pending','review')", JSON.stringify({ why }), row.id)).changes) { await refund(row.uid, row.price, X); await log(row.uid, row.label, row.price, 'refunded', X); } });
+    return { status: 'failed', msg: why + ' Your money was returned.' + adminNote(r, admin) };
   }
   if ((['completed', 'complete', 'success', 'successful', 'done'].includes(s) && (pdf || hasData)) || (!s && pdf)) { // completed only when a real result arrives
     const out = { data: prune(scrub(d || {})), photo: photoOf(r) || null, pdf: pdf || null };
     if (row.svc === 'bvn_retrieval') out.data = prune({ phone: d && d.phone || String(row.input).split('|')[0], bvn: d && d.bvn, ...(d && Array.isArray(d.bvns) && d.bvns.length > 1 ? { all_bvns_found: d.bvns.join(', ') } : {}) });
     if ((await run("UPDATE reqs SET status='completed',result=? WHERE id=? AND status='pending'", JSON.stringify(out), row.id)).changes) {
       try { const u = (await q('SELECT id,email FROM users WHERE id=?', row.uid)) || { id: row.uid, email: '' }; await archive(u, { key: row.svc, label: row.label }, { out: {} }, { pdf_base64: pdf || null, ...r }, 'completed', row.price); } catch {}
+      await orderReady(row.uid, row.label);
     }
     return { status: 'completed', ...out };
   }
   return { status: 'pending', msg: 'Still processing. Check again in a few minutes.' };
 }
-app.post('/api/reqs', auth, wrap(async (req, res) => res.json({ ok: true, rows: await all('SELECT id,label,status,at FROM reqs WHERE uid=? ORDER BY id DESC LIMIT 100', req.user.id) })));
+app.post('/api/reqs', auth, wrap(async (req, res) => { await sweepReqs(req.user.id, 3, 12000).catch(() => {}); res.json({ ok: true, every: AUTO_MIN, rows: await all('SELECT id,label,status,at,checked FROM reqs WHERE uid=? ORDER BY id DESC LIMIT 100', req.user.id) }); }));
 app.post('/api/req/check', auth, limit('chk', 30, 60e3), wrap(async (req, res) => {
   const row = await q('SELECT * FROM reqs WHERE id=? AND uid=?', Number(req.body.id) || 0, req.user.id); if (!row) return res.json({ ok: false, msg: 'Request not found.' });
-  res.json({ ok: true, ...(await checkReq(row)), bal: await bal(req.user.id) });
+  res.json({ ok: true, ...(await checkReq(row, false, req.user.admin)), bal: await bal(req.user.id) });
 }));
 
 /* ---------- Paystack ---------- */
@@ -635,12 +761,18 @@ async function settle(ref) {
   if (!v.status || !v.data) return 'pending';
   if (v.data.status !== 'success') return ['failed', 'abandoned', 'reversed'].includes(v.data.status) ? 'failed' : 'pending';
   const due = (p.charged || p.amt) * 100;
-  if (v.data.amount !== due || v.data.currency !== 'NGN') { await run("UPDATE pay SET status='review' WHERE ref=? AND status='pending'", ref); await audit('system', 'paystack_mismatch', ref + ': paid ' + v.data.amount / 100 + ', expected ' + due / 100); return 'failed'; }
-  await tx(async X => { if ((await X.run("UPDATE pay SET status='paid' WHERE ref=? AND status='pending'", ref)).changes) { await refund(p.uid, p.amt, X); await log(p.uid, 'Wallet funding (Paystack)', p.amt, 'credited', X); } }); // credited exactly once
+  if (v.data.amount !== due || v.data.currency !== 'NGN') { await run("UPDATE pay SET status='review' WHERE ref=? AND status='pending'", ref); await audit('system', 'paystack_mismatch', ref + ': paid ' + v.data.amount / 100 + ', expected ' + due / 100); await alertAdmin('pay', 'Paystack payment needs checking: ' + ref, { title: 'Paystack payment needs your review', intro: 'A card payment was made, but the amount did not match. The wallet was NOT credited.', lines: ['Reference: ' + ref, 'Paid: ' + N0(v.data.amount / 100) + ' · Expected: ' + N0(due / 100)], hash: '/a/payments' }); return 'failed'; }
+  let fresh = false;
+  await tx(async X => { if ((await X.run("UPDATE pay SET status='paid' WHERE ref=? AND status='pending'", ref)).changes) { await refund(p.uid, p.amt, X); await log(p.uid, 'Wallet funding (Paystack)', p.amt, 'credited', X); fresh = true; } }); // credited exactly once
+  if (fresh) { // the owner hears about every successful payment at once (only the call that really credited sends it, so no double emails)
+    try { const u = (await q('SELECT name,email FROM users WHERE id=?', p.uid)) || {}; const fee = (p.charged || p.amt) - p.amt;
+      await alertAdmin('pay', 'Payment received: ' + N0(p.amt) + ' from ' + (u.name || u.email || 'a customer'), { title: 'Payment received', intro: (u.name || u.email || 'A customer') + ' funded their wallet with ' + N0(p.amt) + '. It has already been credited.', lines: ['Customer: ' + (u.name || '-') + ' (' + (u.email || '-') + ')', 'Wallet credited: ' + N0(p.amt), fee > 0 ? 'Customer paid: ' + N0(p.charged) + ' (includes ' + N0(fee) + ' fee)' : '', 'Reference: ' + ref], hash: '/a/payments' }); } catch (e) { console.error('pay alert', e.message); }
+  }
   return 'paid';
 }
 app.post('/api/pay/init', auth, limit('pay', 10, 10 * 60e3), wrap(async (req, res) => {
-  if (!paystackLive(await cfgAll())) return res.json({ ok: false, msg: 'Paystack is temporarily unavailable. Please fund your wallet by bank transfer instead.' });
+  const cfg = await cfgAll();
+  if (!paystackLive(cfg)) return res.json({ ok: false, msg: bankLive(cfg) ? 'Paystack is temporarily unavailable. Please fund your wallet by bank transfer instead.' : 'Funding is temporarily unavailable. Please try again later.' });
   const amt = Number(req.body.amount);
   if (!Number.isInteger(amt) || amt < 100 || amt > 500000) return res.json({ ok: false, msg: 'Enter a whole amount from ₦100 to ₦500,000.' });
   const ref = 'DV' + Date.now() + crypto.randomBytes(3).toString('hex'), total = grossFor(amt);
@@ -681,7 +813,7 @@ app.post('/api/admin/stats', adm, wrap(async (req, res) => {
     n("SELECT COUNT(*) n FROM pay WHERE status='pending' AND at > now() - interval '2 day'"), n("SELECT COUNT(*) n FROM pay WHERE status='review'"),
     n("SELECT COUNT(*) n FROM reqs WHERE status='review'"), n("SELECT COUNT(*) n FROM reqs WHERE status='pending' AND at < now() - interval '3 day'"),
     n('SELECT COALESCE(SUM(amt),0) n FROM tx'), all('SELECT at,admin,action,detail FROM admin_log ORDER BY id DESC LIMIT 15'), n("SELECT COUNT(*) n FROM agent_apps WHERE status='pending'")]);
-  res.json({ ok: true, eaKey: VTU.ready(), users, held, funded, revenue, pending, today, missing, paystack: !!E.PAYSTACK_SECRET, bankReady: bankAccounts(c).length > 0, transfersPending, payPending, payReview, reqReview, reqStuck, agentsPending, ledger: ledger + Number(c.ledger_base || (await getSet('ledger_base')) || 0), logs });
+  await seenCheck(); res.json({ ok: true, seenOff: !SEEN_OK, stuckOrders: OPS ? await OPS.stuckCount() : 0, disputes: WT && WT.disputeCount ? await WT.disputeCount() : 0, eaKey: VTU.ready(), users, held, funded, revenue, pending, today, missing, paystack: !!E.PAYSTACK_SECRET, bankReady: bankAccounts(c).length > 0, transfersPending, payPending, payReview, reqReview, reqStuck, agentsPending, ledger: ledger + Number(c.ledger_base || (await getSet('ledger_base')) || 0), logs });
 }));
 app.post('/api/admin/payments', adm, wrap(async (req, res) => res.json({ ok: true, rows: await all('SELECT p.ref,p.amt,COALESCE(p.charged,p.amt) charged,p.status,p.at,u.email FROM pay p LEFT JOIN users u ON u.id=p.uid ORDER BY p.at DESC NULLS LAST, p.ref DESC LIMIT 300') })));
 app.post('/api/admin/pay/recheck', adm, wrap(async (req, res) => {
@@ -689,10 +821,10 @@ app.post('/api/admin/pay/recheck', adm, wrap(async (req, res) => {
   let n = 0, c = 0; for (const p of await all("SELECT ref FROM pay WHERE status='pending' ORDER BY at DESC NULLS LAST LIMIT 50")) { n++; if (await settle(p.ref) === 'paid') c++; }
   await audit(req.user.email, 'pay_recheck', n + ' checked, ' + c + ' credited'); res.json({ ok: true, msg: n ? n + ' payment(s) re-checked, ' + c + ' newly credited.' : 'No waiting payments.' });
 }));
-app.post('/api/admin/requests', adm, wrap(async (req, res) => res.json({ ok: true, rows: await all('SELECT r.id,r.at,r.label,r.price,r.status,u.email FROM reqs r LEFT JOIN users u ON u.id=r.uid ORDER BY r.id DESC LIMIT 300') })));
+app.post('/api/admin/requests', adm, wrap(async (req, res) => { await sweepReqs(0, 5, 15000).catch(() => {}); res.json({ ok: true, every: AUTO_MIN, rows: await all('SELECT r.id,r.at,r.label,r.price,r.status,r.checked,u.email FROM reqs r LEFT JOIN users u ON u.id=r.uid ORDER BY r.id DESC LIMIT 300') }); }));
 app.post('/api/admin/req/check', adm, wrap(async (req, res) => {
   const row = await q('SELECT * FROM reqs WHERE id=?', Number(req.body.id) || 0); if (!row) return res.json({ ok: false, msg: 'Request not found.' });
-  const out = await checkReq(row, true); res.json({ ok: true, ...out, msg: out.msg || (out.status === 'completed' ? 'Completed.' : '') });
+  const out = await checkReq(row, true, true); res.json({ ok: true, ...out, msg: out.msg || (out.status === 'completed' ? 'Completed.' : '') });
 }));
 app.post('/api/admin/req/refund', adm, wrap(async (req, res) => {
   const row = await q('SELECT * FROM reqs WHERE id=?', Number(req.body.id) || 0); if (!row) return res.json({ ok: false, msg: 'Request not found.' });
@@ -707,15 +839,29 @@ app.post('/api/admin/provider-check', adm, wrap(async (req, res) => {
 }));
 
 /* ---------- data, cable TV, electricity and exam pins (EasyAccess): see easyaccess.js ---------- */
-VTU = require('./easyaccess.js')({ gate: proGate, app, auth, adm, wrap, limit, q, all, run, tx, charge, refund, bal, log, audit, getSet, setSet, lockKey, getLock, freeLock, normPhone, safeEq, checkedAgo, COOLDOWN, E });
-PRO = require('./pro.js')({ app, E, q, all, run, tx, auth, adm, wrap, limit, hit, audit, getSet, setSet, isAdmin, bcrypt, killSessions, totpCheck });
+VTU = require('./easyaccess.js')({ gate: proGate, app, auth, adm, wrap, limit, q, all, run, tx, charge, refund, bal, log, audit, getSet, setSet, lockKey, getLock, freeLock, normPhone, safeEq, checkedAgo, COOLDOWN, E, alertAdmin, N0, orderReady, chargeH, holdClose });
+PRO = require('./pro.js')({ secret: () => SECRET, app, E, q, all, run, tx, auth, adm, wrap, limit, hit, audit, getSet, setSet, isAdmin, bcrypt, killSessions, totpCheck });
+WT = require('./wallet-transfer.js')({ app, E, q, all, run, tx, auth, adm, wrap, limit, hit, audit, setSet, bcrypt, totpCheck, normPhone, proGate, PRO, isAdmin }); // send money to another user by email or phone: see wallet-transfer.js
+BULK = require('./bulk-invites.js')({ app, E, q, all, run, tx, adm, wrap, limit, audit, express }); // upload a list of businesses: each gets its own one-time agent link by email (see bulk-invites.js)
+require('./announce.js')({ app, E, q, all, run, adm, wrap, limit, audit, getSet, setSet, lockKey, getLock, freeLock }); // email announcements
+OPS = require('./ops.js')({ app, adm, wrap, limit, q, all, run, tx, log, audit });
+MAN = require('./manual.js')({ app, auth, adm, wrap, limit, q, all, run, tx, audit, getSet, setSet, chargeH, holdClose, refund, log, tellUser, alertAdmin, proGate, getWT: () => WT, normPhone, STATES, secret: () => SECRET, express }); // NIN modification, attestation, DOB, IPE clearance, self-service and delinked modification: see manual.js
+BOOK = require('./booking.js')({ app, auth, adm, wrap, limit, q, all, run, audit, getSet, setSet, tellUser, alertAdmin, proGate, normPhone, STATES, getWhatsapp: async () => (await getSet('whatsapp')) || E.WHATSAPP || '' }); // NIN enrolment booking: visit our office or home service via WhatsApp: see booking.js
+require('./bulk-run.js')({ app, auth, wrap, limit, S, clean, choicesFor, runService, priceFor, bal, proGate, express, audit }); // upload an Excel / CSV file to run many NIN, BVN, IPE, validation or personalisation requests at once: see bulk-run.js
+FUN = require('./funnel.js')({ app, auth, adm, wrap, limit, q, all, run, audit }); // sign-up to funding report and last-page tracking: see funnel.js // stuck orders, sales report, audit log and CSV export: see ops.js
+require('./exports.js')({ app, adm, wrap, limit, q, all, audit, S, priceView, staffPrices, staffSet, getVTU: () => VTU, getMAN: () => MAN, getFUN: () => FUN, E, N0 }); // downloadable price list (Word / PDF / Excel) and customer activity report: see exports.js
 
 /* ---------- bank transfer funding: customer sends money to your account, uploads the receipt, you approve ---------- */
 const tView = (t, banks) => ({ ref: t.ref, amount: t.amt, status: t.status, reason: t.reason || '', proofName: t.proof_name || '', at: t.at, upd: t.upd, credited: t.credited, banks });
+async function transferWaiting(req, t, how) { // a customer paid by bank transfer: tell the owner right away, and confirm to the customer
+  await alertAdmin('transfer', 'Approve bank transfer ' + N0(t.amt) + ' from ' + req.user.email, { title: 'Bank transfer waiting for approval', intro: (req.user.name || req.user.email) + ' says they paid ' + N0(t.amt) + ' (' + how + '). Check your bank, then approve so they can start using the money.', lines: ['Reference: ' + t.ref, 'Customer: ' + (req.user.name || '-') + ' · ' + req.user.email, 'Amount: ' + N0(t.amt)], hash: '/a/transfers', req });
+  await tellUser(req.user.id, 'wallet', 'Payment received for checking', 'We got your ' + N0(t.amt) + ' transfer proof (' + t.ref + '). Your wallet is credited as soon as it is confirmed.', '#/deposit', 'We received your payment proof', { title: 'We received your payment proof', intro: 'Thank you. We received your proof for the ' + esc(N0(t.amt)) + ' bank transfer (reference ' + esc(t.ref) + ').', lines: ['We are checking it now. Your wallet is credited as soon as it is confirmed, and we will email you.'] });
+}
 const myTransfer = req => q('SELECT * FROM transfers WHERE ref=? AND uid=?', String(req.body.ref || ''), req.user.id);
 const T_COLS = 'id,ref,uid,amt,credited,status,reason,proof_name,proof_mime,at,upd';
 app.post('/api/transfer/create', auth, limit('tcreate', 10, 10 * 60e3), wrap(async (req, res) => {
-  const banks = bankAccounts(await cfgAll());
+  const cfg = await cfgAll(), banks = bankAccounts(cfg);
+  if (!bankLive(cfg)) return res.json({ ok: false, msg: 'This way of paying is not available right now. Please use the payment button on the Fund Wallet page.' });
   if (!banks.length) return res.json({ ok: false, msg: 'Bank transfer is not set up yet. Please contact support.' });
   const amt = Number(req.body.amount);
   if (!Number.isInteger(amt) || amt < 100 || amt > 500000) return res.json({ ok: false, msg: 'Enter a whole amount from ₦100 to ₦500,000.' });
@@ -747,7 +893,9 @@ app.post('/api/transfer/proof', auth, limit('tproof', 10, 10 * 60e3), express.js
   if (buf.length > MAX_PROOF) return res.json({ ok: false, msg: 'The receipt is larger than 2.5 MB. Please upload a smaller photo or PDF.' });
   if (buf.length < 200 || !MAGIC[m[1]](buf)) return res.json({ ok: false, msg: 'That file is not a valid receipt image or PDF.' });
   const hash = crypto.createHash('sha256').update(buf).digest('hex'), ext = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'application/pdf': 'pdf' }[m[1]];
-  await run("UPDATE transfers SET status='proof_uploaded',reason='',proof=?,proof_mime=?,proof_name=?,proof_hash=?,upd=now() WHERE id=?", buf, m[1], String(req.body.name || 'receipt.' + ext).replace(/[^\w.\- ]/g, '').slice(0, 80) || 'receipt.' + ext, hash, t.id);
+  const up = await run("UPDATE transfers SET status='proof_uploaded',reason='',proof=?,proof_mime=?,proof_name=?,proof_hash=?,upd=now() WHERE id=? AND status IN ('awaiting_transfer','awaiting_proof','rejected','whatsapp_sent')", buf, m[1], String(req.body.name || 'receipt.' + ext).replace(/[^\w.\- ]/g, '').slice(0, 80) || 'receipt.' + ext, hash, t.id); // the status check is repeated inside the UPDATE, so an approval that lands at the same moment can never be undone
+  if (!up.changes) return res.json({ ok: false, msg: 'A receipt is not needed for this transfer.' });
+  await transferWaiting(req, t, 'receipt uploaded');
   res.json({ ok: true, transfer: tView(await q('SELECT ' + T_COLS + ' FROM transfers WHERE id=?', t.id), bankAccounts(await cfgAll())) });
 }));
 /* The customer can send the receipt on WhatsApp instead of uploading it. The order then waits for the admin, who checks the WhatsApp chat and the bank alert before approving. */
@@ -757,6 +905,7 @@ app.post('/api/transfer/whatsapp', auth, limit('twa', 20, 10 * 60e3), wrap(async
   if (t.status === 'whatsapp_sent') return res.json({ ok: true, transfer: tView(t, bankAccounts(c)) }); // pressing twice is harmless
   if ((await q("SELECT COUNT(*) n FROM transfers WHERE uid=? AND status='whatsapp_sent'", req.user.id)).n >= 5) return res.json({ ok: false, msg: 'You already have 5 receipts waiting on WhatsApp. Please wait for us to confirm them first.' });
   if (!(await run("UPDATE transfers SET status='whatsapp_sent',reason='',upd=now() WHERE id=? AND status IN ('awaiting_transfer','awaiting_proof','rejected')", t.id)).changes) return res.json({ ok: false, msg: 'This transfer is already waiting for review or finished.' });
+  await transferWaiting(req, t, 'receipt sent on WhatsApp');
   res.json({ ok: true, transfer: tView(await q('SELECT ' + T_COLS + ' FROM transfers WHERE id=?', t.id), bankAccounts(c)) });
 }));
 app.get('/api/admin/transfer/:ref/receipt', auth, adminOnly, wrap(async (req, res) => {
@@ -784,11 +933,13 @@ app.post('/api/admin/transfer/approve', adm, wrap(async (req, res) => {
 app.post('/api/admin/transfer/reject', adm, wrap(async (req, res) => {
   const reason = String(req.body.reason || '').trim().slice(0, 300);
   if (reason.length < 5) return res.json({ ok: false, msg: 'Tell the customer briefly why it was rejected.' });
-  const t = await q('SELECT id,ref FROM transfers WHERE ref=?', String(req.body.ref || '')); if (!t) return res.json({ ok: false, msg: 'Transfer not found.' });
+  const t = await q('SELECT id,ref,uid,amt FROM transfers WHERE ref=?', String(req.body.ref || '')); if (!t) return res.json({ ok: false, msg: 'Transfer not found.' });
   if (!(await run("UPDATE transfers SET status='rejected',reason=?,decided_by=?,upd=now() WHERE id=? AND status IN ('awaiting_transfer','awaiting_proof','proof_uploaded','whatsapp_sent')", reason, req.user.email, t.id)).changes) return res.json({ ok: false, msg: 'This transfer is already finished.' });
-  await audit(req.user.email, 'reject_transfer', t.ref + ': ' + reason); res.json({ ok: true, msg: 'Rejected. The customer can upload a new receipt.' });
+  await audit(req.user.email, 'reject_transfer', t.ref + ': ' + reason);
+  await tellUser(t.uid, 'wallet', 'Payment proof not accepted', 'Your transfer ' + t.ref + ' was not accepted: ' + reason, '#/deposit', 'Your payment proof was not accepted', { title: 'We could not confirm your payment', intro: 'Your bank transfer ' + esc(t.ref) + ' for ' + esc(N0(t.amt)) + ' was not accepted.', lines: ['Reason: ' + esc(reason), 'Please open Fund Wallet and upload a clear receipt again, or contact support.'], button: { label: 'Fund Wallet', url: (E.BASE_URL || '').replace(/\/$/, '') + '/app.html#/deposit' } });
+  res.json({ ok: true, msg: 'Rejected. The customer can upload a new receipt.' });
 }));
-app.post('/api/admin/bank', adm, wrap(async (req, res) => { const c = await cfgAll(); res.json({ ok: true, accounts: [1, 2].map(i => ({ bank: c['bank' + i + '_bank'] || E['BANK' + i + '_BANK'] || '', name: c['bank' + i + '_name'] || E['BANK' + i + '_NAME'] || '', number: c['bank' + i + '_number'] || E['BANK' + i + '_NUMBER'] || '' })), paystackOn: paystackLive(c), paystackKey: !!E.PAYSTACK_SECRET }); }));
+app.post('/api/admin/bank', adm, wrap(async (req, res) => { const c = await cfgAll(); res.json({ ok: true, accounts: [1, 2].map(i => ({ bank: c['bank' + i + '_bank'] || E['BANK' + i + '_BANK'] || '', name: c['bank' + i + '_name'] || E['BANK' + i + '_NAME'] || '', number: c['bank' + i + '_number'] || E['BANK' + i + '_NUMBER'] || '' })), paystackOn: paystackLive(c), bankOn: bankLive(c), paystackKey: !!E.PAYSTACK_SECRET }); }));
 app.post('/api/admin/bank/save', adm, wrap(async (req, res) => {
   const list = Array.isArray(req.body.accounts) ? req.body.accounts.slice(0, 2) : [];
   for (const [i, a] of list.entries()) {
@@ -799,8 +950,14 @@ app.post('/api/admin/bank/save', adm, wrap(async (req, res) => {
   }
   await audit(req.user.email, 'bank_accounts_changed', list.map(a => (a.bank || '-') + ' ' + String(a.number || '').slice(-4)).join(' | ')); res.json({ ok: true, msg: 'Bank details saved.' });
 }));
+app.post('/api/admin/banktransfer', adm, wrap(async (req, res) => {
+  const on = !!req.body.on, c = await cfgAll();
+  if (!on && !paystackLive(c)) return res.json({ ok: false, msg: 'Turn Paystack on first. If both are off, customers would have no way to add money.' });
+  await setSet('bank_on', on ? '1' : '0'); await audit(req.user.email, 'bank_transfer_switch', on ? 'on' : 'off');
+  res.json({ ok: true, on, msg: on ? 'Bank transfer is back on for customers.' : 'Bank transfer is off. Customers now pick an amount and pay online; Paystack is not named to them.' });
+}));
 app.post('/api/admin/paystack', adm, wrap(async (req, res) => {
-  const on = !!req.body.on; if (on && !E.PAYSTACK_SECRET) return res.json({ ok: false, msg: 'Add PAYSTACK_SECRET to your environment variables first.' });
+  const on = !!req.body.on; if (!on && !bankLive(await cfgAll())) return res.json({ ok: false, msg: 'Turn bank transfer on first. If both are off, customers would have no way to add money.' }); if (on && !E.PAYSTACK_SECRET) return res.json({ ok: false, msg: 'Add PAYSTACK_SECRET to your environment variables first.' });
   await setSet('paystack_on', on ? '1' : '0'); await audit(req.user.email, 'paystack_switch', on ? 'on' : 'off'); res.json({ ok: true, on, msg: on ? 'Paystack is now available to customers.' : 'Paystack now shows "temporarily unavailable".' });
 }));
 app.post('/api/admin/results', adm, wrap(async (req, res) => res.json({ ok: true, rows: await all('SELECT id,at,email,label,hint,outcome,price,pdf IS NOT NULL AS has_pdf FROM results ORDER BY id DESC LIMIT 300') })));
@@ -881,7 +1038,22 @@ app.post('/api/admin/invite/create', adm, limit('invite', 30, 60 * 60e3), wrap(a
 app.post('/api/admin/invite/delete', adm, wrap(async (req, res) => { await run('DELETE FROM invites WHERE code=? AND used_by IS NULL', String(req.body.code || '')); res.json({ ok: true }); }));
 app.post('/api/admin/users', adm, wrap(async (req, res) => {
   const s = '%' + String(req.body.q || '').trim().toLowerCase() + '%';
-  res.json({ ok: true, rows: await all("SELECT id,name,email,phone,agent_status,bal,active FROM users WHERE lower(email) LIKE ? OR lower(COALESCE(name,'')) LIKE ? OR COALESCE(phone,'') LIKE ? ORDER BY id DESC LIMIT 300", s, s, s) });
+  await seenCheck();
+  res.json({ ok: true, seen: SEEN_OK, rows: await all("SELECT id,name,email,phone,agent_status,bal,active,totp_on" + (SEEN_OK ? ',last_login,last_seen' : '') + (FUN && await FUN.ready() ? ',last_page,last_page_at' : '') + " FROM users WHERE lower(email) LIKE ? OR lower(COALESCE(name,'')) LIKE ? OR COALESCE(phone,'') LIKE ? ORDER BY id DESC LIMIT 300", s, s, s) });
+}));
+/* ---------- admin turns off a user's two-step login (lost phone). Check the person's identity first. The user is signed out everywhere and told by notice and email. ---------- */
+app.post('/api/admin/user/2fa-reset', adm, limit('2fareset', 20, 60 * 60e3), wrap(async (req, res) => {
+  const u = await q('SELECT id,email,name,totp_on FROM users WHERE id=?', Number(req.body.id) || 0); if (!u) return res.json({ ok: false, msg: 'User not found.' });
+  if (isAdmin(u.email)) return res.json({ ok: false, msg: 'This is the super admin account. Change its two-step login under Support Settings.' });
+  if (!u.totp_on) return res.json({ ok: false, msg: 'This user does not have two-step login on.' });
+  await run('UPDATE users SET totp_on=0,totp_secret=NULL,totp_last=0 WHERE id=?', u.id); await killSessions(u.id);
+  try { if (await rcReady()) await run('DELETE FROM recovery_codes WHERE uid=?', u.id); } catch {}
+  await audit(req.user.email, 'reset_2fa', u.email);
+  try {
+    if (PRO && PRO.notify) await PRO.notify(u.id, 'security', 'Two-step login was turned off', 'Support turned off two-step login on your account after your request. Sign in with your password and set it up again under Profile Settings. If you did not ask for this, change your password and contact support now.', '#/profile');
+    if (PRO && PRO.mail && PRO.mail.ready()) { const m = PRO.mail.layout({ title: 'Two-step login turned off', intro: 'Support turned off two-step login on your DEBONE account after your request.', lines: ['Sign in with your password, then set it up again on your new phone.', 'If you did not ask for this, change your password and contact support immediately.'] }); await Promise.race([PRO.mail.send({ to: u.email, subject: 'Two-step login turned off on your account', html: m.html, text: m.text }), new Promise(r => setTimeout(r, 4000))]); }
+  } catch (e) { console.error('2fa reset notice', e.message); }
+  res.json({ ok: true, msg: 'Two-step login is off for ' + u.email + ' and they were signed out everywhere. They can sign in with their password and set it up again.' });
 }));
 /* ---------- admin funds a wallet directly (agent or customer) after confirming a receipt that came by WhatsApp ---------- */
 app.post('/api/admin/wallet/fund', adm, limit('wfund', 40, 10 * 60e3), wrap(async (req, res) => {
@@ -927,6 +1099,7 @@ app.post('/api/admin/user/status', adm, wrap(async (req, res) => {
   const u = await q('SELECT id,email FROM users WHERE id=?', Number(req.body.id) || 0); if (!u) return res.json({ ok: false, msg: 'User not found.' });
   if (isAdmin(u.email)) return res.json({ ok: false, msg: 'You cannot suspend the admin account.' });
   await run('UPDATE users SET active=? WHERE id=?', req.body.active ? 1 : 0, u.id); if (!req.body.active) await killSessions(u.id); await audit(req.user.email, req.body.active ? 'activate_user' : 'suspend_user', u.email);
+  try { if (PRO) { if (req.body.active) await PRO.emailUser(u.id, 'Your DEBONE account is active again', { title: 'Your account is active again', intro: 'Your DEBONE account was reactivated. You can sign in again.', button: { label: 'Sign in', url: (E.BASE_URL || '').replace(/\/$/, '') + '/app.html' } }, true); else await PRO.emailUser(u.id, 'Your DEBONE account was suspended', { title: 'Your account was suspended', intro: 'Your DEBONE account has been suspended and you cannot sign in for now.', lines: ['If you think this is a mistake, please contact support and we will look into it.'] }, true); } } catch (e) { console.error('status notice', e.message); }
   res.json({ ok: true, msg: req.body.active ? 'Account activated.' : 'Account suspended.' });
 }));
 app.post('/api/admin/user/reset', adm, wrap(async (req, res) => {
@@ -936,12 +1109,18 @@ app.post('/api/admin/user/reset', adm, wrap(async (req, res) => {
   res.json({ ok: true, temp, msg: 'Temporary password set. Share it with the user privately.' });
 }));
 app.post('/api/admin/price', adm, wrap(async (req, res) => {
-  const { key, price, priceInd, cost, active, agentOnly } = req.body, p = Math.floor(Number(price)), c = Math.floor(Number(cost) || 0), pi = priceInd == null || priceInd === '' ? 0 : Math.floor(Number(priceInd));
-  if (!S[key] || !(p >= 0) || !(c >= 0) || !(pi >= 0)) return res.json({ ok: false, msg: 'Enter valid amounts.' });
+  const { key, price, priceInd, priceStaff, cost, active, agentOnly } = req.body, p = Math.floor(Number(price)), c = Math.floor(Number(cost) || 0), pi = priceInd == null || priceInd === '' ? 0 : Math.floor(Number(priceInd));
+  const setStaff = priceStaff !== undefined, ps = priceStaff == null || priceStaff === '' ? 0 : Math.floor(Number(priceStaff)); // staff price: empty or 0 = staff pay the provider price
+  if (!S[key] || !(p >= 0) || !(c >= 0) || !(pi >= 0) || (setStaff && !(ps >= 0 && ps <= 10000000))) return res.json({ ok: false, msg: 'Enter valid amounts.' });
   if (c > 0 && p < c) return res.json({ ok: false, msg: 'Agent price cannot be lower than the provider price (' + c + ').' });
   if (pi > 0 && pi < p) return res.json({ ok: false, msg: 'Individual price cannot be lower than the agent price (' + p + '). Individuals must pay more than agents.' });
-  await run('UPDATE prices SET price=?,price_ind=?,cost=?,active=?,agent_only=COALESCE(?::int,agent_only) WHERE k=?', p, pi, c, active ? 1 : 0, agentOnly == null ? null : (agentOnly ? 1 : 0), key); await audit(req.user.email, 'set_price', `${key}: agent ${p}, individual ${pi || 'auto'}, provider ${c}, ${active ? 'on' : 'off'}${agentOnly == null ? '' : agentOnly ? ', agents only' : ', open to all'}`);
-  res.json({ ok: true, msg: 'Saved.' });
+  await run('UPDATE prices SET price=?,price_ind=?,cost=?,active=?,agent_only=COALESCE(?::int,agent_only) WHERE k=?', p, pi, c, active ? 1 : 0, agentOnly == null ? null : (agentOnly ? 1 : 0), key);
+  if (setStaff) { // one atomic statement, so two quick saves can never overwrite each other
+    if (ps > 0) await run(`INSERT INTO settings(k,v) VALUES('staff_prices',?) ON CONFLICT(k) DO UPDATE SET v=(COALESCE(NULLIF(settings.v,''),'{}')::jsonb || excluded.v::jsonb)::text`, JSON.stringify({ [key]: ps }));
+    else await run(`UPDATE settings SET v=(COALESCE(NULLIF(v,''),'{}')::jsonb - ?::text)::text WHERE k='staff_prices'`, key);
+  }
+  await audit(req.user.email, 'set_price', `${key}: agent ${p}, individual ${pi || 'auto'}, provider ${c}, ${active ? 'on' : 'off'}${agentOnly == null ? '' : agentOnly ? ', agents only' : ', open to all'}${setStaff ? ', staff ' + (ps || 'provider price') : ''}`);
+  res.json({ ok: true, msg: 'Saved.', ...(setStaff ? { staffPrice: ps } : {}) });
 }));
 app.post('/api/admin/sync-prices', adm, wrap(async (req, res) => {
   const r = await vp('lookup.php', { service: 'list' });
@@ -962,18 +1141,24 @@ async function jobs() {
   const out = { payments: 0, requests: 0 };
   try {
     if (E.PAYSTACK_SECRET) for (const p of await all("SELECT ref FROM pay WHERE status='pending' AND (at IS NULL OR (at > now() - interval '2 day' AND at < now() - interval '2 minute')) LIMIT 30")) { await settle(p.ref); out.payments++; }
-    for (const r of await all("SELECT * FROM reqs WHERE status='pending' AND at < now() - interval '1 minute' AND (checked IS NULL OR checked < now() - interval '10 minute') ORDER BY COALESCE(checked, at) LIMIT 4")) { if (Date.now() < providerBusyUntil) break; await checkReq(r, true); out.requests++; }
+    Object.assign(out, { requests: 0 }); const sw = await sweepReqs(0, 15, 40000); out.requests = sw.checked; out.requestsDone = sw.done; // every 30 minutes by itself
     if (Date.now() - listAt > 24 * 36e5 && Date.now() >= providerBusyUntil) await refreshList().catch(() => {});
     if (VTU.ready()) await VTU.ensurePlans().catch(() => {});
     await run("DELETE FROM results WHERE at < now() - interval '30 day'");
+    if (FUN) await FUN.cleanup().catch(() => {});
+    if (MAN) await MAN.cleanup().catch(() => {});
+    if (BOOK) { await BOOK.cleanup().catch(() => {}); out.reminders = (await BOOK.remind().catch(e => { console.error('booking reminders', e.message); return { sent: 0 }; })).sent; }
     await run("UPDATE transfers SET proof=NULL WHERE proof IS NOT NULL AND status IN ('approved','rejected','cancelled') AND upd < now() - interval '90 day'");
     await run("UPDATE reqs SET result=? WHERE status='completed' AND at < now() - interval '7 day' AND result NOT LIKE '%has expired%'", '{"data":{"note":"This result has expired and was deleted for your privacy."},"pdf":null}');
     await run("UPDATE agent_apps SET doc=NULL WHERE doc IS NOT NULL AND status='rejected' AND upd < now() - interval '90 day'");
+    if (PRO && PRO.runNudges) out.nudges = (await PRO.runNudges().catch(e => { console.error('nudges', e.message); return { sent: 0 }; })).sent;
     await run('DELETE FROM sess WHERE exp < ?', Date.now()); await run("DELETE FROM rate WHERE at < now() - interval '1 day'"); await run("DELETE FROM locks WHERE at < now() - interval '10 minutes'");
   } catch (e) { console.error('job error', e.message); out.error = true; }
   return out;
 }
 
+app.get(['/login', '/register', '/signup', '/app'], (req, res) => res.sendFile(path.join(__dirname, 'public', 'app.html'))); // clean addresses for the sign-in, register and app screens (on Vercel, vercel.json does this)
+if (!ON_VERCEL) app.use((req, res, next) => { if (req.query.v && /\.(js|css)$/.test(req.path)) res.set('Cache-Control', 'public, max-age=31536000, immutable'); next(); }); // stamped scripts and styles can be cached for a year (vercel.json does the same on Vercel)
 if (!ON_VERCEL) app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] })); // on Vercel the files in /public are served by Vercel itself
 app.use((req, res) => req.path.startsWith('/api') ? res.status(404).json({ ok: false, msg: 'Not found.' }) : res.status(404).sendFile(path.join(__dirname, 'public', '404.html'))); // unknown address: a branded page instead of a bare error
 app.use((err, req, res, next) => {
