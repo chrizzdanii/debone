@@ -1,161 +1,52 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": null,
   "outputDirectory": "public",
+  "cleanUrls": true,
   "functions": {
     "api/index.js": {
-      "maxDuration": 60
+      "includeFiles": "{server/**,public/service.html,public/product.html}",
+      "maxDuration": 30
     }
   },
   "rewrites": [
     {
-      "source": "/api/(.*)",
-      "destination": "/api/index.js"
+      "source": "/services/:id",
+      "destination": "/api/index"
     },
     {
-      "source": "/health",
-      "destination": "/api/index.js"
+      "source": "/shop/:id",
+      "destination": "/api/index"
     },
     {
-      "source": "/send-money",
-      "destination": "/send-money.html"
+      "source": "/api/:path*",
+      "destination": "/api/index"
     },
     {
-      "source": "/data-and-bills",
-      "destination": "/data-and-bills.html"
+      "source": "/dashboard",
+      "destination": "/api/index"
     },
     {
-      "source": "/login",
-      "destination": "/app.html"
+      "source": "/admin",
+      "destination": "/api/index"
     },
     {
-      "source": "/register",
-      "destination": "/app.html"
+      "source": "/robots.txt",
+      "destination": "/api/index"
     },
     {
-      "source": "/signup",
-      "destination": "/app.html"
-    },
+      "source": "/sitemap.xml",
+      "destination": "/api/index"
+    }
+  ],
+  "crons": [
     {
-      "source": "/app",
-      "destination": "/app.html"
-    },
-    {
-      "source": "/terms",
-      "destination": "/terms.html"
-    },
-    {
-      "source": "/privacy",
-      "destination": "/privacy.html"
-    },
-    {
-      "source": "/contact",
-      "destination": "/contact.html"
-    },
-    {
-      "source": "/about",
-      "destination": "/about.html"
-    },
-    {
-      "source": "/nin-verification",
-      "destination": "/nin-verification.html"
-    },
-    {
-      "source": "/nin-slip",
-      "destination": "/nin-slip.html"
-    },
-    {
-      "source": "/bvn-verification",
-      "destination": "/bvn-verification.html"
-    },
-    {
-      "source": "/ipe-clearance",
-      "destination": "/ipe-clearance.html"
-    },
-    {
-      "source": "/nin-validation",
-      "destination": "/nin-validation.html"
-    },
-    {
-      "source": "/nin-personalisation",
-      "destination": "/nin-personalisation.html"
-    },
-    {
-      "source": "/cac-tin-verification",
-      "destination": "/cac-tin-verification.html"
-    },
-    {
-      "source": "/vehicle-and-id-verification",
-      "destination": "/vehicle-and-id-verification.html"
-    },
-    {
-      "source": "/guides",
-      "destination": "/guides.html"
-    },
-    {
-      "source": "/how-to-verify-nin-with-phone-number",
-      "destination": "/how-to-verify-nin-with-phone-number.html"
-    },
-    {
-      "source": "/nin-slip-types-explained",
-      "destination": "/nin-slip-types-explained.html"
-    },
-    {
-      "source": "/what-is-ipe-clearance",
-      "destination": "/what-is-ipe-clearance.html"
-    },
-    {
-      "source": "/how-to-check-bvn",
-      "destination": "/how-to-check-bvn.html"
-    },
-    {
-      "source": "/nin-modification",
-      "destination": "/nin-modification.html"
-    },
-    {
-      "source": "/nin-attestation",
-      "destination": "/nin-attestation.html"
-    },
-    {
-      "source": "/nin-date-of-birth-correction",
-      "destination": "/nin-date-of-birth-correction.html"
-    },
-    {
-      "source": "/nin-delinking-and-self-service-modification",
-      "destination": "/nin-delinking-and-self-service-modification.html"
-    },
-    {
-      "source": "/ipe-modification-clearance",
-      "destination": "/ipe-modification-clearance.html"
-    },
-    {
-      "source": "/how-to-change-details-on-nin",
-      "destination": "/how-to-change-details-on-nin.html"
-    },
-    {
-      "source": "/nin-enrollment-booking",
-      "destination": "/nin-enrollment-booking.html"
-    },
-    {
-      "source": "/home-service-nin-enrollment",
-      "destination": "/home-service-nin-enrollment.html"
-    },
-    {
-      "source": "/nin-enrollment-office-appointment",
-      "destination": "/nin-enrollment-office-appointment.html"
-    },
-    {
-      "source": "/nin-enrollment-requirements",
-      "destination": "/nin-enrollment-requirements.html"
-    },
-    {
-      "source": "/bulk-nin-validation-excel-upload",
-      "destination": "/bulk-nin-validation-excel-upload.html"
+      "path": "/api/cron",
+      "schedule": "0 6 * * *"
     }
   ],
   "headers": [
     {
-      "source": "/((?!api/|health|.*\\.(?:js|css)$).*)",
+      "source": "/(.*)",
       "headers": [
         {
           "key": "X-Content-Type-Options",
@@ -163,64 +54,94 @@
         },
         {
           "key": "X-Frame-Options",
-          "value": "DENY"
+          "value": "SAMEORIGIN"
         },
         {
           "key": "Referrer-Policy",
-          "value": "no-referrer"
+          "value": "strict-origin-when-cross-origin"
         },
         {
           "key": "Permissions-Policy",
-          "value": "camera=(), microphone=(self), geolocation=()"
-        },
-        {
-          "key": "Cross-Origin-Opener-Policy",
-          "value": "same-origin"
-        },
-        {
-          "key": "Strict-Transport-Security",
-          "value": "max-age=63072000; includeSubDomains"
-        },
-        {
-          "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
-        },
-        {
-          "key": "Cache-Control",
-          "value": "no-cache"
+          "value": "camera=(), geolocation=(), payment=()"
         }
       ]
     },
     {
-      "source": "/(.*)\\.(js|css)",
+      "source": "/(.*)\\.(css|js)",
       "headers": [
         {
-          "key": "X-Content-Type-Options",
-          "value": "nosniff"
-        },
+          "key": "Cache-Control",
+          "value": "public, max-age=3600, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)\\.(webp|png|jpg|jpeg|svg|woff2|ico)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=604800, stale-while-revalidate=86400"
+        }
+      ]
+    },
+    {
+      "source": "/vendor/(.*)",
+      "headers": [
         {
           "key": "Cache-Control",
           "value": "public, max-age=31536000, immutable"
         }
       ]
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/service",
+      "has": [
+        {
+          "type": "query",
+          "key": "id",
+          "value": "(?<id>.+)"
+        }
+      ],
+      "destination": "/services/:id",
+      "permanent": true
     },
     {
-      "source": "/(.*)\\.(png|svg|ico|webmanifest)",
-      "headers": [
+      "source": "/service.html",
+      "has": [
         {
-          "key": "Cache-Control",
-          "value": "public, max-age=86400"
+          "type": "query",
+          "key": "id",
+          "value": "(?<id>.+)"
         }
-      ]
-    }
-  ],
-  "crons": [
+      ],
+      "destination": "/services/:id",
+      "permanent": true
+    },
     {
-      "path": "/api/cron/jobs",
-      "schedule": "0 3 * * *"
+      "source": "/product",
+      "has": [
+        {
+          "type": "query",
+          "key": "id",
+          "value": "(?<id>.+)"
+        }
+      ],
+      "destination": "/shop/:id",
+      "permanent": true
+    },
+    {
+      "source": "/product.html",
+      "has": [
+        {
+          "type": "query",
+          "key": "id",
+          "value": "(?<id>.+)"
+        }
+      ],
+      "destination": "/shop/:id",
+      "permanent": true
     }
-  ],
-  "regions": [
-    "lhr1"
   ]
 }
