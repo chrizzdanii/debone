@@ -3,13 +3,13 @@
  * Applies search tags to every static page in public/.
  *   node tools/seo-apply.js
  * Safe to run again: it replaces its own tags each time.
- * If your website address is not https://debone.com.ng, run:  SITE_URL=https://your-domain node tools/seo-apply.js
+ * If your website address is not https://bonechidi.com, run:  SITE_URL=https://your-domain node tools/seo-apply.js
  */
 const fs = require('fs');
 const path = require('path');
 const seo = require('../server/seo.js');
 
-const SITE = (process.env.SITE_URL || 'https://debone.com.ng').replace(/\/$/, '');
+const SITE = (process.env.SITE_URL || 'https://bonechidi.com').replace(/\/$/, '');
 const PUB = path.join(__dirname, '..', 'public');
 const OG = SITE + '/assets/og-cover.jpg';
 
