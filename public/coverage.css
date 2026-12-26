@@ -16,3 +16,18 @@
 .cv-hero p{display:flex;flex-wrap:wrap;gap:12px}
 .cv-hero p.lead{display:block;color:#eee;margin-bottom:22px}
 @media(max-width:600px){.cv-hero p:not(.lead) .btn{width:100%;justify-content:center;text-align:center}}
+/* tidy layout */
+body:has(.cv-hero) .nav{background:#0a0a0cf2}
+.cv-hero~.section .container{max-width:1080px;margin-inline:auto;text-align:center}
+.cv-hero~.section h2{font-size:clamp(1.6rem,3vw,2.4rem);line-height:1.2;margin:56px 0 18px}
+.cv-hero~.section h2:first-child{margin-top:0}
+.cv-hero~.section p{display:flex;flex-wrap:wrap;justify-content:center;gap:12px;margin:14px auto;max-width:720px}
+.cv-hero~.section details{max-width:720px;margin:24px auto}
+.cv-hero~.section ul:not(.cv-grid){list-style:none;padding:0}
+.cv-grid{display:flex;flex-wrap:wrap;justify-content:center}
+.cv-grid li{flex:1 1 290px;max-width:350px;text-align:center}
+.cv-gal{grid-template-columns:repeat(3,1fr)}
+.cv-nav{grid-template-columns:repeat(4,1fr);text-align:center}
+.cv-nav:has(a:nth-child(9)){grid-template-columns:repeat(3,1fr)}
+.cv-nav a{height:100%;box-sizing:border-box;display:flex;align-items:center;justify-content:center;text-decoration:none}
+@media(max-width:800px){.cv-gal,.cv-nav,.cv-nav:has(a:nth-child(9)){grid-template-columns:repeat(2,1fr)}.cv-gal figure:last-child:nth-child(odd){grid-column:1/-1}.cv-nav a:last-child:nth-child(odd){grid-column:1/-1}}
