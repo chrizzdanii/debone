@@ -8,7 +8,7 @@
     var init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
     if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
     return fetch(url, init).then(function (r) {
-      if (r.status === 401) { location.replace('/401.html'); throw new Error('Please log in.'); }
+      if (r.status === 401) { location.replace('/401'); throw new Error('Please log in.'); }
       return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var er = new Error(d.error || 'Something went wrong.'); er.code = d.code; er.missing = d.missing; throw er; } return d; });
     });
   }
@@ -421,7 +421,7 @@
       var issued = d.certificates.find(function (c) { return c.courseId === p.courseId; });
       var pct = p.lessonsTotal ? Math.round(p.lessonsDone / p.lessonsTotal * 100) : 0;
       var action;
-      if (issued) action = '<a class="btn btn-solid btn-sm" href="/api/me/certificates/' + encodeURIComponent(issued.code) + '/pdf">Download PDF</a> <a class="btn btn-ghost btn-sm" href="certificate.html?code=' + encodeURIComponent(issued.code) + '" target="_blank" rel="noopener">View</a>';
+      if (issued) action = '<a class="btn btn-solid btn-sm" href="/api/me/certificates/' + encodeURIComponent(issued.code) + '/pdf">Download PDF</a> <a class="btn btn-ghost btn-sm" href="/certificate?code=' + encodeURIComponent(issued.code) + '" target="_blank" rel="noopener">View</a>';
       else if (req && req.status === 'requested') action = '<span class="gpill none">Waiting for approval</span>';
       else if (p.complete) action = '<button class="btn btn-solid btn-sm" type="button" data-cert-req="' + esc(p.courseId) + '">Request certificate</button>';
       else action = '<span class="muted small">Finish the course to request it</span>';

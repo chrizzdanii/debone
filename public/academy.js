@@ -59,8 +59,8 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
       return '<li><span>' + esc(l.title) + '</span><span>' + (l.free ? 'Free' : 'Locked') + '</span></li>';
     }).join('');
     var action = c.comingSoon
-      ? '<a class="btn btn-ghost btn-sm" href="login.html?next=dashboard">Join waiting list</a>'
-      : '<a class="btn btn-solid btn-sm" href="signup.html">' + (c.free ? 'Start free' : 'Sign up to enrol') + '</a>';
+      ? '<a class="btn btn-ghost btn-sm" href="/login?next=dashboard">Join waiting list</a>'
+      : '<a class="btn btn-solid btn-sm" href="/signup">' + (c.free ? 'Start free' : 'Sign up to enrol') + '</a>';
     return '<article class="course" data-cat="' + esc(c.category || '') + '">' + img + tag + cat +
       '<h3>' + esc(c.title) + '</h3><p>' + esc(c.summary) + '</p>' + rate + live + facts(c) +
       (lessons ? '<ul class="lesson-list" aria-label="Lessons in ' + esc(c.title) + '">' + lessons + '</ul>' : '') +

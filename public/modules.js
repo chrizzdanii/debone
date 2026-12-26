@@ -68,7 +68,7 @@
           b.addEventListener('click', function () {
             b.disabled = true; b.textContent = 'Registering…';
             post('/api/webinars/' + encodeURIComponent(b.getAttribute('data-reg')) + '/register', {}).then(function (res) {
-              if (res.status === 401) { location.href = 'login.html?next=webinars.html'; return; }
+              if (res.status === 401) { location.href = '/login?next=webinars.html'; return; }
               if (!res.ok) fail(res);
               if (window.DModal) DModal.toast({ title: 'You are registered', body: 'We will remind you before the webinar starts.', tone: 'ok' });
               load();

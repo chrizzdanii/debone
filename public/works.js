@@ -41,10 +41,10 @@
       '<div class="wk-strip-head">' +
         '<div><p class="eyebrow">Our work</p><h2 class="section-title" id="wk-strip-title">Recent frames.</h2>' +
         '<p class="muted">A taste of the photography, video and editing we do in Port Harcourt.</p></div>' +
-        '<a class="btn btn-ghost" href="works.html">See all our work</a>' +
+        '<a class="btn btn-ghost" href="/works">See all our work</a>' +
       '</div>' +
       '<div class="wk-grid wk-strip-grid" id="works-grid" aria-live="polite"></div>' +
-      '<div class="wk-strip-foot"><a class="btn btn-solid" href="works.html">See more work</a></div>' +
+      '<div class="wk-strip-foot"><a class="btn btn-solid" href="/works">See more work</a></div>' +
     '</div>';
     grid = slot.querySelector('#works-grid');
   }
@@ -90,7 +90,7 @@
     });
     var more = document.getElementById('work-more');
     if (!PAGE && !STRIP && !more && works.length > LIMIT) {
-      grid.insertAdjacentHTML('afterend', '<div class="work-more" id="work-more"><a class="btn btn-solid" href="works.html">See more work</a></div>');
+      grid.insertAdjacentHTML('afterend', '<div class="work-more" id="work-more"><a class="btn btn-solid" href="/works">See more work</a></div>');
     } else if (more && (PAGE || STRIP || works.length <= LIMIT)) { more.remove(); }
   }
 

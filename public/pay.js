@@ -18,7 +18,7 @@
     if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
     return fetch(url, init).then(function (r) {
       return r.json().catch(function () { return {}; }).then(function (d) {
-        if (r.status === 401) { location.replace('login.html?next=' + encodeURIComponent(location.pathname.split('/').pop() + location.search)); throw new Error('Please log in.'); }
+        if (r.status === 401) { location.replace('/login?next=' + encodeURIComponent(location.pathname.split('/').pop() + location.search)); throw new Error('Please log in.'); }
         if (!r.ok) throw new Error(d.error || 'Something went wrong. Please try again.');
         return d;
       });

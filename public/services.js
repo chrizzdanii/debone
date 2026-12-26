@@ -18,7 +18,7 @@
     }).join('');
     var more = document.getElementById('home-more');
     if (!more && list.length > 0) {
-      box.insertAdjacentHTML('afterend', '<div class="more-row" id="home-more"><a class="btn btn-solid" href="services.html">See more of our services ' + arrow() + '</a></div>');
+      box.insertAdjacentHTML('afterend', '<div class="more-row" id="home-more"><a class="btn btn-solid" href="/services">See more of our services ' + arrow() + '</a></div>');
     }
   }
 
@@ -70,7 +70,7 @@
     var s = list[idx];
     var more = document.querySelector('.sv-more'), after = document.getElementById('sv-after');
     if (!s) {
-      box.innerHTML = '<div class="container"><div class="sv-missing"><h1>We could not find that service</h1><p class="muted">It may have been renamed or removed. Browse all our services instead.</p><a class="btn btn-solid" href="services.html">All services ' + arrow() + '</a></div></div>';
+      box.innerHTML = '<div class="container"><div class="sv-missing"><h1>We could not find that service</h1><p class="muted">It may have been renamed or removed. Browse all our services instead.</p><a class="btn btn-solid" href="/services">All services ' + arrow() + '</a></div></div>';
       if (more) more.style.display = 'none';
       if (after) after.style.display = 'none';
       return;
@@ -101,7 +101,7 @@
             '<span class="svd-chip">Port Harcourt</span>' +
           '</figure>' +
           '<div class="svd-copy">' +
-            '<a class="svd-back" href="services.html">' + back() + ' All services</a>' +
+            '<a class="svd-back" href="/services">' + back() + ' All services</a>' +
             '<p class="svd-eyebrow"><span>Service ' + pad(idx + 1) + '</span><i></i><span>of ' + pad(list.length) + '</span></p>' +
             '<h1 class="svd-title" style="--fs:' + scale + '">' + words + (/port harcourt/i.test(s.title) ? '' : ' <span class="svd-loc" style="display:block;font-size:.34em;letter-spacing:.04em;margin-top:.35em">in Port Harcourt</span>') + '</h1>' +
             '<p class="svd-lead">' + esc(lead) + '</p>' +

@@ -35,7 +35,7 @@
       btn.disabled = true; btn.textContent = 'Saving…';
       post('/api/auth/reset', { token: token, password: pass }).then(function (res) {
         if (!res.ok) throw new Error(res.data.error || 'Something went wrong. Please try again.');
-        ok.innerHTML = 'Your password has been changed. <a href="academy.html">Log in with your new password</a>.';
+        ok.innerHTML = 'Your password has been changed. <a href="/academy">Log in with your new password</a>.';
         rp.reset();
       }).catch(function (ex) { err.textContent = ex.message; })
         .then(function () { btn.disabled = false; btn.textContent = 'Save new password'; });

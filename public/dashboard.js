@@ -52,7 +52,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
     init.signal = AbortSignal.timeout(15000);
     var res = await fetch(url, init);
     if (res.status === 401) {
-      location.replace('/401.html');
+      location.replace('/401');
       throw new Error('Please log in to continue.');
     }
     var data = await res.json().catch(function () { return {}; });
@@ -748,7 +748,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
         DModal.toast({ title: 'Course unlocked. Enjoy learning!', tone: 'ok' });
         return;
       }
-      if (data.order) { location.href = 'pay.html?order=' + encodeURIComponent(data.order.id); return; }
+      if (data.order) { location.href = '/pay?order=' + encodeURIComponent(data.order.id); return; }
       throw new Error('Payment could not be started. Please try again.');
     } catch (err) {
       if (errEl) errEl.textContent = err.message; else DModal.toast({ title: err.message, tone: 'err' });
@@ -822,7 +822,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
           var settle = b.hasAttribute('data-plan-settle'); b.disabled = true;
           try {
             var r = await api('/api/me/plans/' + encodeURIComponent(b.getAttribute(settle ? 'data-plan-settle' : 'data-plan-pay')) + '/pay', { method: 'POST', body: { settle: settle } });
-            location.href = 'pay.html?order=' + encodeURIComponent(r.order.id);
+            location.href = '/pay?order=' + encodeURIComponent(r.order.id);
           } catch (e) { toast(e.message, 'err'); b.disabled = false; }
         });
       });
@@ -843,7 +843,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
       var op = document.getElementById('orders-panel');
       if (op) op.innerHTML = '<p class="rf2-label">My orders</p>' + (o.orders.length ? '<div class="ord-list">' + o.orders.map(function (x, i) {
         var action = x.status === 'approved' ? (x.courseId ? '<a class="btn btn-solid btn-sm" href="#course/' + esc(x.courseId) + '">Open course</a>' : '')
-          : '<a class="btn btn-solid btn-sm" href="pay.html?order=' + encodeURIComponent(x.id) + '">' + (x.status === 'awaiting_transfer' ? 'See bank details' : x.status === 'rejected' ? 'Upload again' : x.status === 'proof_uploaded' ? 'View status' : 'Continue') + '</a>';
+          : '<a class="btn btn-solid btn-sm" href="/pay?order=' + encodeURIComponent(x.id) + '">' + (x.status === 'awaiting_transfer' ? 'See bank details' : x.status === 'rejected' ? 'Upload again' : x.status === 'proof_uploaded' ? 'View status' : 'Continue') + '</a>';
         return '<article class="ord-card" style="--i:' + i + '"><div><b>' + esc(x.item) + '</b><p class="muted small">' + esc(x.reference) + ' · ₦' + Number(x.amount).toLocaleString('en-US') + '</p>' +
           (x.status === 'rejected' && x.rejectReason ? '<p class="ord-why">' + esc(x.rejectReason) + '</p>' : '') + '</div>' +
           '<span class="gpill ' + ORDER_TONE[x.status] + '">' + esc(ORDER_LABEL[x.status] || x.status) + '</span>' + action + '</article>';
@@ -1157,7 +1157,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
 
   var _lo = document.getElementById('logout'); if (_lo) _lo.addEventListener('click', async function () {
     try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) { /* ignore */ }
-    location.replace('login.html');
+    location.replace('/login');
   });
 
   /* ---------- Boot ---------- */

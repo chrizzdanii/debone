@@ -19,7 +19,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
     var init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
     if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
     return fetch(url, init).then(function (r) {
-      if (r.status === 401) { location.replace('/401.html'); throw new Error('Please log in.'); }
+      if (r.status === 401) { location.replace('/401'); throw new Error('Please log in.'); }
       return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong.'); return d; });
     });
   }
@@ -100,10 +100,10 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
         btn.disabled = false; btn.textContent = label;
         var title = ((document.querySelector('[data-bundle="' + id + '"]') || {}).textContent || 'Course bundle');
         return DInstall.ask({ title: 'Pay for this bundle', load: function () { return Promise.resolve(po); },
-          go: function (n) { return api('/api/bundles/' + encodeURIComponent(id) + '/buy', { method: 'POST', body: { plan: n } }).then(function (r) { if (r.order) location.href = 'pay.html?order=' + encodeURIComponent(r.order.id); }); } });
+          go: function (n) { return api('/api/bundles/' + encodeURIComponent(id) + '/buy', { method: 'POST', body: { plan: n } }).then(function (r) { if (r.order) location.href = '/pay?order=' + encodeURIComponent(r.order.id); }); } });
       }
       var res = await api('/api/bundles/' + encodeURIComponent(id) + '/buy', { method: 'POST', body: {} });
-      if (res.order) { location.href = 'pay.html?order=' + encodeURIComponent(res.order.id); return; }
+      if (res.order) { location.href = '/pay?order=' + encodeURIComponent(res.order.id); return; }
       toast(res.credited ? 'Your previous payments covered this bundle. All included courses are unlocked.' : 'You already have all these courses.'); location.hash = '#courses';
     } catch (e) { toast(e.message, 'err'); btn.disabled = false; btn.textContent = label; }
   }

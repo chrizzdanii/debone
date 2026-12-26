@@ -51,7 +51,7 @@
             '<button type="button" class="nl-copy">Copy code</button></div>' +
           '<p class="nl-tip" aria-live="polite"></p>' +
           '<p class="nl-note">Enter this code when you enrol. It works on the account registered with this email.</p>' +
-          '<a class="nl-signup-btn" href="signup.html" hidden>Sign up now</a>' +
+          '<a class="nl-signup-btn" href="/signup" hidden>Sign up now</a>' +
         '</div>' +
         '<label class="nl-never"><input type="checkbox" id="nl-never"> Do not show this pop-up again</label>' +
       '</div>' +

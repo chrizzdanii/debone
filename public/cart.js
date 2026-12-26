@@ -120,7 +120,7 @@
     send.href = api.message();
     send.classList.toggle('disabled', items.length === 0);
     if (!items.length) {
-      body.innerHTML = '<div class="cart-empty"><p>Your order list is empty.</p><a href="products.html">Browse the shop</a></div>';
+      body.innerHTML = '<div class="cart-empty"><p>Your order list is empty.</p><a href="/products">Browse the shop</a></div>';
       return;
     }
     body.innerHTML = items.map(function (i) {

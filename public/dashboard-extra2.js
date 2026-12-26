@@ -11,7 +11,7 @@
     if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
     init.signal = AbortSignal.timeout(15000);
     var res = await fetch(url, init);
-    if (res.status === 401) { location.replace('/401.html'); throw new Error('Please log in.'); }
+    if (res.status === 401) { location.replace('/401'); throw new Error('Please log in.'); }
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok) { var e = new Error(data.error || 'Something went wrong.'); e.status = res.status; throw e; }
     return data;
@@ -174,7 +174,7 @@
     var certs = d.certificates.length ? '<div class="cert-grid">' + d.certificates.map(function (c, i) {
       return '<article class="cert-mini" style="--i:' + i + '"><span class="cert-mini-tag">Certificate</span><h3>' + esc(c.courseTitle) + '</h3>' +
         '<p class="muted">Issued ' + esc(fmt(c.issuedAt)) + '</p><p class="cert-code-line"><b>' + esc(c.code) + '</b></p>' +
-        '<div class="row-actions"><a class="btn btn-solid btn-sm" href="certificate.html?code=' + encodeURIComponent(c.code) + '" target="_blank" rel="noopener">View &amp; print</a>' +
+        '<div class="row-actions"><a class="btn btn-solid btn-sm" href="/certificate?code=' + encodeURIComponent(c.code) + '" target="_blank" rel="noopener">View &amp; print</a>' +
         '<a class="btn btn-ghost btn-sm" href="/api/me/certificates/' + encodeURIComponent(c.code) + '/pdf">Download PDF</a>' +
         '<button class="btn btn-ghost btn-sm" type="button" data-copy-cert="' + esc(c.code) + '">Copy code</button></div></article>';
     }).join('') + '</div>' : '<div class="empty-state">No certificates yet. Complete a course and pass its assignments to earn one.</div>';

@@ -21,7 +21,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
       .then(function (r) { return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) { var e = new Error(d.error || 'Something went wrong. Please try again.'); e.status = r.status; throw e; } return d; }); });
   }
   function toast(t, tone) { if (window.DModal) DModal.toast({ title: t, tone: tone || 'ok' }); }
-  function goLogin(next) { location.href = 'login.html?next=' + encodeURIComponent(next); }
+  function goLogin(next) { location.href = '/login?next=' + encodeURIComponent(next); }
 
   /* Digital store */
   if (page === 'store') {
@@ -43,8 +43,8 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
         b.addEventListener('click', function () {
           b.disabled = true; b.textContent = 'Opening…';
           req('/api/store/' + encodeURIComponent(b.getAttribute('data-buy')) + '/buy', { method: 'POST', body: {} }).then(function (res) {
-            if (res.order) { location.href = 'pay.html?order=' + encodeURIComponent(res.order.id); return; }
-            if (res.free || res.alreadyOwned) { toast(res.free ? 'Added to your downloads.' : 'You already own this. See Downloads.'); location.href = 'dashboard.html#downloads'; return; }
+            if (res.order) { location.href = '/pay?order=' + encodeURIComponent(res.order.id); return; }
+            if (res.free || res.alreadyOwned) { toast(res.free ? 'Added to your downloads.' : 'You already own this. See Downloads.'); location.href = '/dashboard#downloads'; return; }
           }).catch(function (e) { if (e.status === 401) return goLogin('store.html'); toast(e.message, 'err'); b.disabled = false; b.textContent = 'Buy now'; });
         });
       });
@@ -79,7 +79,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
       '<div class="bw-prices"><b>' + naira(b.price) + '</b>' + window.DeboneIllustrativePrice(b.price) + '' + (hasOffer ? '<s>' + naira(b.value) + '</s>' : '') + '</div>' +
       (hasOffer ? '<p class="bw-saveline">You save <strong>' + naira(b.savings) + '</strong> on the full ' + b.courses.length + '-course package</p>' : '<p class="bw-saveline muted">One payment unlocks all ' + b.courses.length + ' courses</p>') + '</div>';
     var cta;
-    if (b.owned) cta = '<a class="btn btn-ghost bw-cta" href="dashboard.html#courses">✓ You own this bundle · Open my courses</a>';
+    if (b.owned) cta = '<a class="btn btn-ghost bw-cta" href="/dashboard#courses">✓ You own this bundle · Open my courses</a>';
     else if (b.comingSoon) cta = b.onWaitlist
       ? '<div class="bw-wl-in"><span class="bw-wl-ok">✓ You are on the waiting list</span><button class="btn btn-ghost btn-sm" type="button" data-bw-leave="' + esc(b.id) + '">Leave</button></div>'
       : '<button class="btn btn-solid bw-cta" type="button" data-bw-join="' + esc(b.id) + '">Join the waiting list</button>';
@@ -98,14 +98,14 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
           if (po.installments && po.installments.length) {
             btn.disabled = false; btn.textContent = label;
             DInstall.ask({ title: 'Pay for this bundle', load: function () { return Promise.resolve(po); },
-              go: function (n) { return req('/api/bundles/' + encodeURIComponent(bid) + '/buy', { method: 'POST', body: { plan: n } }).then(function (r) { if (r.order) location.href = 'pay.html?order=' + encodeURIComponent(r.order.id); }); } });
+              go: function (n) { return req('/api/bundles/' + encodeURIComponent(bid) + '/buy', { method: 'POST', body: { plan: n } }).then(function (r) { if (r.order) location.href = '/pay?order=' + encodeURIComponent(r.order.id); }); } });
             return null;
           }
           return req('/api/bundles/' + encodeURIComponent(bid) + '/buy', { method: 'POST', body: {} });
         }).then(function (res) {
           if (!res) return;
-          if (res.order) { location.href = 'pay.html?order=' + encodeURIComponent(res.order.id); return; }
-          toast('You already have these courses.'); location.href = 'dashboard.html#courses';
+          if (res.order) { location.href = '/pay?order=' + encodeURIComponent(res.order.id); return; }
+          toast('You already have these courses.'); location.href = '/dashboard#courses';
         }).catch(function (e) { if (e.status === 401) return goLogin('bundles.html'); toast(e.message, 'err'); btn.disabled = false; btn.textContent = label; });
       });
     });
@@ -225,7 +225,7 @@ window.DeboneIllustrativePrice = window.DeboneIllustrativePrice || function (pri
       var acc = $('qt-accept');
       if (acc) acc.addEventListener('click', function () { req('/api/bookings/accept', { method: 'POST', body: { token: token } }).then(load).catch(function (e) { toast(e.message, 'err'); }); });
       var pay = $('qt-pay');
-      if (pay) pay.addEventListener('click', function () { pay.disabled = true; req('/api/bookings/deposit', { method: 'POST', body: { token: token } }).then(function (r) { location.href = 'pay.html?order=' + encodeURIComponent(r.order.id) + '&token=' + encodeURIComponent(token); }).catch(function (e) { toast(e.message, 'err'); pay.disabled = false; }); });
+      if (pay) pay.addEventListener('click', function () { pay.disabled = true; req('/api/bookings/deposit', { method: 'POST', body: { token: token } }).then(function (r) { location.href = '/pay?order=' + encodeURIComponent(r.order.id) + '&token=' + encodeURIComponent(token); }).catch(function (e) { toast(e.message, 'err'); pay.disabled = false; }); });
     }
     function load() {
       if (!token) { box.innerHTML = '<div class="empty-state">Open the link from your quotation message.</div>'; return; }

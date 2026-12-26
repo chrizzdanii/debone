@@ -6,7 +6,7 @@
 
   // Already signed in as staff? Go straight to the panel.
   fetch('/api/staff/me', { credentials: 'same-origin' }).then(function (r) {
-    if (r.ok) location.replace('admin.html#overview');
+    if (r.ok) location.replace('/admin#overview');
   }).catch(function () {});
 
   form.addEventListener('submit', async function (e) {
@@ -27,7 +27,7 @@
       var data = await res.json().catch(function () { return {}; });
       if (!res.ok) throw new Error(data.error || 'Login failed. Please try again.');
       btn.textContent = 'Opening admin…';
-      location.href = 'admin.html#overview';
+      location.href = '/admin#overview';
     } catch (ex) {
       err.textContent = ex.message;
       btn.disabled = false; btn.textContent = label;

@@ -69,7 +69,7 @@
           btn.disabled = true; btn.classList.add('busy');
           fetch('/api/bundles/' + encodeURIComponent(btn.getAttribute('data-wait')) + '/waitlist', { method: 'POST', credentials: 'same-origin' })
             .then(function (r) {
-              if (r.status === 401) { location.href = 'login.html?next=bundles'; return; }
+              if (r.status === 401) { location.href = '/login?next=bundles'; return; }
               btn.classList.remove('busy');
               if (r.ok) { btn.classList.add('done'); btn.querySelector('span').textContent = 'You are on the list ✓'; }
               else { btn.disabled = false; btn.querySelector('span').textContent = 'Try again'; }

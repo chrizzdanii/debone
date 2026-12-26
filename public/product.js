@@ -40,7 +40,7 @@
     lastSig = sig;
     var p = data.products.find(function (x) { return x.id === id; });
     if (!p) {
-      box.innerHTML = '<div class="empty-state" style="grid-column:1/-1">We could not find that product. <a href="products.html">Back to the shop</a></div>';
+      box.innerHTML = '<div class="empty-state" style="grid-column:1/-1">We could not find that product. <a href="/products">Back to the shop</a></div>';
       return;
     }
     var cat = data.categories.find(function (c) { return c.id === p.cat; });
@@ -52,8 +52,8 @@
     var wa = 'https://wa.me/2348035988889?text=' + encodeURIComponent('Hi DEBONE, I want to ask about: ' + p.name);
 
     var crumbs = document.getElementById('pv-crumbs');
-    if (crumbs) crumbs.innerHTML = '<a href="index.html">Home</a><i aria-hidden="true">/</i><a href="products.html">Shop</a>' +
-      (cat ? '<i aria-hidden="true">/</i><a href="products.html">' + esc(cat.label) + '</a>' : '') +
+    if (crumbs) crumbs.innerHTML = '<a href="/">Home</a><i aria-hidden="true">/</i><a href="/products">Shop</a>' +
+      (cat ? '<i aria-hidden="true">/</i><a href="/products">' + esc(cat.label) + '</a>' : '') +
       '<i aria-hidden="true">/</i><span aria-current="page">' + esc(p.name) + '</span>';
 
     box.innerHTML =

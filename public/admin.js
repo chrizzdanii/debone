@@ -33,7 +33,7 @@
       if (err && (err.name === 'TimeoutError' || err.name === 'AbortError')) throw new Error('The DEBONE server took too long to respond. Please retry.');
       throw new Error('Could not connect to the DEBONE server. Check the Vercel deployment and try again.');
     }
-    if (res.status === 401) { location.replace('staff-login.html'); throw new Error('Please log in.'); }
+    if (res.status === 401) { location.replace('/staff-login'); throw new Error('Please log in.'); }
     var data = await res.json().catch(function () { return {}; });
     if (!res.ok) { var e = new Error(data.error || 'Something went wrong.'); e.status = res.status; throw e; }
     return data;
@@ -1700,7 +1700,7 @@
       '<section class="box" style="margin-top:16px"><p class="eyebrow">Issued certificates</p><div class="dt-wrap"><table class="dt"><thead><tr><th>Student</th><th>Course</th><th>Issued</th><th>Code</th><th></th></tr></thead><tbody>' +
       (d.certificates.length ? d.certificates.map(function (c, i) {
         return '<tr style="--i:' + i + '"><td><b>' + esc(c.studentName) + '</b></td><td>' + esc(c.courseTitle) + '</td><td>' + esc(fmt(c.issuedAt)) + '</td><td><b>' + esc(c.code) + '</b></td>' +
-          '<td class="dt-act"><a class="btn btn-ghost btn-sm" href="certificate.html?code=' + encodeURIComponent(c.code) + '" target="_blank" rel="noopener">Verify</a></td></tr>';
+          '<td class="dt-act"><a class="btn btn-ghost btn-sm" href="/certificate?code=' + encodeURIComponent(c.code) + '" target="_blank" rel="noopener">Verify</a></td></tr>';
       }).join('') : '<tr><td colspan="5" class="muted">No certificates issued yet.</td></tr>') + '</tbody></table></div></section>');
     view.querySelectorAll('[data-cert]').forEach(function (b) {
       var row = b.closest('tr'), id = row.getAttribute('data-id');
@@ -1787,7 +1787,7 @@
       x.upload.onprogress = function (e) { if (e.lengthComputable && onBytes) onBytes(e.loaded); };
       x.onload = function () {
         var data = {}; try { data = JSON.parse(x.responseText); } catch (e) { /* not JSON */ }
-        if (x.status === 401) { location.replace('staff-login.html'); return reject(new Error('Please log in.')); }
+        if (x.status === 401) { location.replace('/staff-login'); return reject(new Error('Please log in.')); }
         if (x.status >= 200 && x.status < 300) return resolve(data);
         var er = new Error(data.error || (x.status === 413 ? 'The upload was too large for the server.' : 'The upload failed (code ' + x.status + ').'));
         er.final = x.status >= 400 && x.status < 500 && x.status !== 408 && x.status !== 429;
@@ -2743,7 +2743,7 @@
     try {
       me = (await api('/api/staff/me')).user;
     } catch (e) {
-      setView(head('Restricted', 'Admin access only') + '<div class="empty-state">Log in with an instructor or admin account on the <a href="staff-login.html">staff login page</a>.</div>');
+      setView(head('Restricted', 'Admin access only') + '<div class="empty-state">Log in with an instructor or admin account on the <a href="/staff-login">staff login page</a>.</div>');
       return;
     }
     document.getElementById('me-name').textContent = me.name;
@@ -2755,7 +2755,7 @@
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') openSide(false); });
     var _lo = document.getElementById('logout'); if (_lo) _lo.addEventListener('click', async function () {
       try { await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }); } catch (e) { /* ignore */ }
-      location.replace('login.html');
+      location.replace('/login');
     });
     window.addEventListener('hashchange', function () { route(); });
     liveWatch();

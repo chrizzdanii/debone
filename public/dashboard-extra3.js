@@ -10,7 +10,7 @@
     var init = { method: opts.method || 'GET', credentials: 'same-origin', headers: {} };
     if (opts.body !== undefined) { init.headers['Content-Type'] = 'application/json'; init.body = JSON.stringify(opts.body); }
     return fetch(url, init).then(function (r) {
-      if (r.status === 401) { location.replace('/401.html'); throw new Error('Please log in.'); }
+      if (r.status === 401) { location.replace('/401'); throw new Error('Please log in.'); }
       return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong.'); return d; });
     });
   }
@@ -62,7 +62,7 @@
       var expTxt = !x.expiresAt ? '' : (daysLeft > 0 ? (daysLeft <= 14 ? '<b class="warn">' + daysLeft + ' day' + (daysLeft === 1 ? '' : 's') + ' left</b>' : 'Until ' + esc(fmt(x.expiresAt))) : 'Expired ' + esc(fmt(x.expiresAt)));
       var action = x.available
         ? '<a class="dl-btn" href="/api/downloads/' + encodeURIComponent(x.id) + '" data-dl><span class="dl-btn-ico">' + DL_ICON.down + '</span><span class="dl-btn-txt">Download file</span></a>'
-        : '<a class="dl-btn off" href="contact.html">Contact us for help</a>';
+        : '<a class="dl-btn off" href="/contact">Contact us for help</a>';
       return '<article class="dl-card' + (x.id === freshId ? ' is-new' : '') + (x.available ? '' : ' is-off') + '" style="--i:' + i + '">' +
         (x.id === freshId ? '<span class="dl-new">New</span>' : '') +
         '<div class="dl-top"><div class="dl-file"><span class="dl-file-ico">' + DL_ICON.file + '</span><em>' + esc(tag) + '</em></div>' + pill + '</div>' +
@@ -74,10 +74,10 @@
         action + '</article>';
     }).join('');
 
-    var empty = '<div class="dl-empty"><span class="dl-empty-ico">' + DL_ICON.bag + '</span><h3>Your library is empty</h3><p>When you buy an eBook, template pack or guide from the store, it appears here ready to download.</p><a class="dl-btn" href="store.html"><span class="dl-btn-txt">Browse the digital store</span></a></div>';
+    var empty = '<div class="dl-empty"><span class="dl-empty-ico">' + DL_ICON.bag + '</span><h3>Your library is empty</h3><p>When you buy an eBook, template pack or guide from the store, it appears here ready to download.</p><a class="dl-btn" href="/store"><span class="dl-btn-txt">Browse the digital store</span></a></div>';
 
     setView(hero + (list.length ? '<div class="dl-grid">' + cards + '</div>' : empty) +
-      '<p class="dl-help">Trouble with a file? <a href="contact.html">Contact support</a> or message us on <a href="https://wa.me/2348035988889" target="_blank" rel="noopener">WhatsApp</a>.</p>');
+      '<p class="dl-help">Trouble with a file? <a href="/contact">Contact support</a> or message us on <a href="https://wa.me/2348035988889" target="_blank" rel="noopener">WhatsApp</a>.</p>');
     dlCountUp(view);
     var newCard = view.querySelector('.dl-card.is-new');
     if (newCard) setTimeout(function () { try { newCard.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (e) { /* old browser */ } }, 650);

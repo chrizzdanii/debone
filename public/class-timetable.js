@@ -53,12 +53,12 @@
     var rows = starts.map(function (c, i) {
       return '<article class="tt-row" style="--i:' + i + '"><div class="tt-date"><b>' + esc(fmtDate(c.startDate).split(' ').slice(1, 2).join(' ')) + '</b><span>' + esc(c.startDate.slice(8, 10)) + '</span></div>' +
         '<div class="tt-info"><h3>' + esc(c.title) + '</h3><p>' + esc(c.schedule || 'Schedule to be announced') + (c.instructor ? ' · ' + esc(c.instructor) : '') + '</p></div>' +
-        '<a class="btn btn-ghost btn-sm" href="live-courses.html">See details</a></article>';
+        '<a class="btn btn-ghost btn-sm" href="/live-courses">See details</a></article>';
     }).join('');
     var unk = others.map(function (c, i) {
-      return '<article class="tt-row muted-row" style="--i:' + (starts.length + i) + '"><div class="tt-date"><b>TBA</b><span>—</span></div><div class="tt-info"><h3>' + esc(c.title) + '</h3><p>Start date to be announced</p></div><a class="btn btn-ghost btn-sm" href="live-courses.html">See details</a></article>';
+      return '<article class="tt-row muted-row" style="--i:' + (starts.length + i) + '"><div class="tt-date"><b>TBA</b><span>—</span></div><div class="tt-info"><h3>' + esc(c.title) + '</h3><p>Start date to be announced</p></div><a class="btn btn-ghost btn-sm" href="/live-courses">See details</a></article>';
     }).join('');
-    document.getElementById('tt-list').innerHTML = (rows || unk) ? rows + unk : '<div class="empty-state">No classes are scheduled in this area yet. <a href="contact.html">Ask us</a> about the next intake.</div>';
+    document.getElementById('tt-list').innerHTML = (rows || unk) ? rows + unk : '<div class="empty-state">No classes are scheduled in this area yet. <a href="/contact">Ask us</a> about the next intake.</div>';
   }
   load();
 })();

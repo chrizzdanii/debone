@@ -201,7 +201,7 @@
         card.remove(); current = null;
         if (!more) document.body.classList.remove('np-lock');
         if (go && n.link) {
-          if (n.link.charAt(0) === '#') { if (location.pathname.indexOf('dashboard') < 0) location.href = 'dashboard.html' + n.link; else location.hash = n.link; }
+          if (n.link.charAt(0) === '#') { if (location.pathname.indexOf('dashboard') < 0) location.href = '/dashboard' + n.link; else location.hash = n.link; }
           else location.href = n.link;
         }
         next();

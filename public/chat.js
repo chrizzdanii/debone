@@ -114,7 +114,7 @@
       var res = await fetch('/api/chat', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ messages: history.slice(-10) }) });
       var data = await res.json().catch(function () { return {}; });
-      if (res.status === 401) { location.replace('login.html?next=dashboard'); return; }
+      if (res.status === 401) { location.replace('/login?next=dashboard'); return; }
       if (!res.ok) throw new Error(data.error || 'I could not answer just now. Please try again.');
       hideTyping();
       var extra = data.source === 'fallback' ? '<a class="cw-action" href="' + esc(data.handoff || handoff) + '" target="_blank" rel="noopener">Message the studio on WhatsApp</a>' : '';

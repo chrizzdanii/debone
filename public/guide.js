@@ -250,7 +250,7 @@
 
   /* ---------- load ---------- */
   fetch('/api/guide' + (wanted ? '?for=' + wanted : ''), { credentials: 'same-origin', cache: 'no-store' }).then(function (r) {
-    if (r.status === 401) { location.replace('login.html?next=guide'); throw new Error('login'); }
+    if (r.status === 401) { location.replace('/login?next=guide'); throw new Error('login'); }
     if (r.status === 403 && wanted === 'staff') { location.replace('guide.html?for=student'); throw new Error('redirect'); }
     if (!r.ok) throw new Error('load');
     return r.json();
