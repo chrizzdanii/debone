@@ -135,3 +135,26 @@
 .ann-empty{padding:18px 4px}
 @media (max-width:560px){.ann-item{flex-direction:column}.ann-del{align-self:flex-start}}
 @media (prefers-reduced-motion:reduce){.ann-item{animation:none}}
+
+/* ---------- Manual enrolment ---------- */
+.en-form{display:grid;gap:16px}
+#en-pay{display:grid;gap:16px}
+.en-form [hidden]{display:none!important}
+.en-form h2{margin:8px 0 0;font-size:1.5rem}
+.en-results{display:grid;gap:4px}
+.en-results button{display:grid;gap:2px;text-align:left;padding:10px 14px;background:transparent;border:1px solid var(--line);color:inherit;cursor:pointer}
+.en-results button:hover,.en-results button:focus-visible{border-color:currentColor}
+.en-results small,.en-chosen small,.en-mode small,.en-row small{display:block;color:var(--ash);overflow-wrap:anywhere}
+.en-chosen{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--line)}
+.en-modes{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.en-mode{display:flex;gap:10px;align-items:flex-start;padding:14px;border:1px solid var(--line);cursor:pointer}
+.en-mode:has(input:checked){border-color:currentColor;box-shadow:inset 0 0 0 1px currentColor}
+.en-rows{display:grid;gap:10px;margin-top:12px}
+.en-row{display:grid;grid-template-columns:130px 1fr 1fr;gap:12px;align-items:start;padding:12px;border:1px solid var(--line)}
+.en-row label{display:grid;gap:6px;font-size:.8rem}
+.en-paid{align-self:center;font-weight:600}
+.en-alert,.en-summary{padding:12px 14px;border:1px solid var(--line);border-left:4px solid #c98a00}
+.en-summary{border-left-color:#2e8b57}
+.en-summary.bad{border-left-color:#c0392b}
+.en-confirm{display:flex;gap:10px;align-items:flex-start;cursor:pointer}
+@media (max-width:640px){.en-row{grid-template-columns:1fr}}

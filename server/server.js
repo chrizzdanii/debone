@@ -77,7 +77,7 @@ const SESSION_SECRET = (() => {
 const DB_DEFAULT = () => ({
   users: [], enrollments: [], progress: [], payments: [],
   courses: null, announcements: [], trash: [],
-  sessions: [], chat: [], assignments: [], submissions: [], passwordResets: [], newsletter: [], feedback: [], applications: [], webinars: [], webinarRegistrations: [], reviews: [], certificates: [], digitalProducts: [], purchases: [], bundles: [], threads: [], replies: [], portfolios: [], challenges: [], challengeEntries: [], bookings: [], refunds: [], scheduleNotices: [], pageViews: {}, referralEvents: [], withdrawals: [], certRequests: [], attendance: [], notes: [], orders: [], plans: [], communityMsgs: [], waitlist: [], communityMigrated: false, qrStats: {}, pageSlots: []
+  sessions: [], chat: [], assignments: [], submissions: [], passwordResets: [], newsletter: [], feedback: [], applications: [], webinars: [], webinarRegistrations: [], reviews: [], certificates: [], digitalProducts: [], purchases: [], bundles: [], threads: [], replies: [], portfolios: [], challenges: [], challengeEntries: [], bookings: [], refunds: [], scheduleNotices: [], pageViews: {}, referralEvents: [], withdrawals: [], certRequests: [], attendance: [], notes: [], orders: [], plans: [], manualEnrolments: [], communityMsgs: [], waitlist: [], communityMigrated: false, qrStats: {}, pageSlots: []
 });
 const store = createStore(DB_DEFAULT);
 let db = DB_DEFAULT();
@@ -509,10 +509,12 @@ function proportionalDates(count, today, deadlineKey) {
   return { dates, notes: dates.map(() => '') };
 }
 // The instalment options a student can choose for these courses at this price, today. Empty when none are allowed.
-function installmentOffer(courses, totalNaira) {
-  if (!cfgBool('installmentsOn') || !courses.length || !(totalNaira >= cfg('installmentMinPrice'))) return [];
+// { staff: true } skips the checkout-only rules (on/off switch, minimum price, per-course choice) when the team sets up a plan by hand.
+function installmentOffer(courses, totalNaira, opts) {
+  const staff = !!(opts && opts.staff);
+  if (!courses.length || !(totalNaira > 0) || (!staff && (!cfgBool('installmentsOn') || !(totalNaira >= cfg('installmentMinPrice'))))) return [];
   let allowed = [2, 3];
-  courses.forEach(c => { if (Array.isArray(c.installmentPlans)) allowed = allowed.filter(n => c.installmentPlans.includes(n)); });
+  if (!staff) courses.forEach(c => { if (Array.isArray(c.installmentPlans)) allowed = allowed.filter(n => c.installmentPlans.includes(n)); });
   const ends = courses.map(courseEndDate).filter(Boolean);
   const deadline = ends.length ? Math.min(...ends) - INSTALLMENT_END_BUFFER_DAYS * DAY_MS : null;
   const today = dayKey(Date.now());
@@ -4333,6 +4335,7 @@ route('PATCH', '/api/staff/plans/:id', async ctx => {
   if (b.action === 'record') {
     if (!student) throw httpError(404, 'Student not found');
     // A payment received outside the website (cash at the studio, a transfer confirmed by phone): same effect as an approved receipt
+    if (b.amountNaira !== undefined && b.amountNaira !== '' && b.settle !== true) splitNextPayment(plan, b.amountNaira);
     const o = planOrderFor(student, plan, b.settle === true);
     o.status = 'proof_uploaded'; o.channel = clean(b.channel, 40) || 'recorded by admin'; o.recordedBy = admin.id;
     approveOrder(o); save();
@@ -4347,6 +4350,181 @@ route('PATCH', '/api/staff/plans/:id', async ctx => {
     save(); return json(ctx.res, 200, { plan: staffPlanRow(plan) });
   }
   throw httpError(400, 'Choose extend, record or cancel.');
+});
+
+/* ============ Manual enrolment (admin) ============
+   For a student who already has an account and paid privately (cash, bank transfer, POS). The admin picks the course and how it
+   was paid: in full, on the 2 or 3 installment plan, or a part payment with the balance due on a chosen date. It goes through the
+   same order -> payment -> plan steps as a checkout, so receipts, reminders, access pausing, certificates and reports all behave
+   the same. Every entry is logged and can be reversed if it was made by mistake. */
+const MANUAL_METHODS = { cash: 'Cash', transfer: 'Bank transfer', pos: 'POS', other: 'Other' };
+const isDateKey = v => /^\d{4}-\d{2}-\d{2}$/.test(String(v)) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && addDays(v, 0) === v;
+
+// A part payment on an existing plan: the next payment becomes two, the amount received now and the rest (same due date).
+function splitNextPayment(plan, raw) {
+  const next = plan.schedule.find(s => s.status !== 'paid');
+  if (plan.status !== 'active' || !next) throw httpError(400, 'Only an open plan can take a payment.');
+  const amount = Number(raw);
+  if (!Number.isInteger(amount) || amount < 1) throw httpError(400, 'Enter the amount received in whole naira.');
+  if (amount === next.amountNaira) return;
+  if (amount > next.amountNaira) throw httpError(400, `The next payment is ${naira0(next.amountNaira)}. Record that amount or less, then record the rest separately.`);
+  if (db.orders.some(o => o.planId === plan.id && o.status === 'proof_uploaded')) throw httpError(409, 'A receipt for this plan is waiting in Payments. Approve or reject it first.');
+  db.orders.filter(o => o.planId === plan.id && OPEN_ORDER_STATES.includes(o.status)).forEach(o => { o.status = 'cancelled'; o.updatedAt = now(); });   // their amounts are now out of date
+  const at = plan.schedule.indexOf(next), part = { no: next.no, amountNaira: amount, dueOn: next.dueOn, status: 'pending', paidAt: null, reference: null, reminded: {}, note: 'Part payment' };
+  plan.schedule.slice(at).forEach(s => { s.no += 1; });
+  next.amountNaira -= amount;
+  plan.schedule.splice(at, 0, part);
+  plan.count = plan.schedule.length; plan.updatedAt = now();
+}
+// Why this student cannot be enrolled by hand on this course right now ('' when they can)
+function manualEnrolBlocker(user, course) {
+  if ((user.role || 'student') !== 'student') return 'Only student accounts can be enrolled.';
+  if (user.suspended) return 'This account is suspended. Restore it before enrolling.';
+  if (course.comingSoon) return 'This course is marked coming soon. Launch it before enrolling students.';
+  if (!(course.price > 0)) return 'This course is free, so every student can already open it.';
+  if (db.plans.some(p => p.userId === user.id && p.status === 'active' && p.courseIds.includes(course.id))) return 'This student already has a payment plan for this course. Record their payments under Installments.';
+  if (enrollmentFor(user.id, course.id)) return 'This student is already enrolled on this course.';
+  if (db.orders.some(o => o.userId === user.id && o.status === 'proof_uploaded' && orderCovers(o, course.id))) return 'This student has uploaded a receipt for this course. Approve or reject it under Payments first, so the money is not counted twice.';
+  return '';
+}
+function orderCovers(o, courseId) {
+  if (o.kind === 'course') return o.courseId === courseId;
+  return o.kind === 'bundle' && ((db.bundles.find(b => b.id === o.bundleId) || {}).courseIds || []).includes(courseId);
+}
+function findStudentAndCourse(userId, courseId) {
+  const user = db.users.find(u => u.id === userId), course = db.courses.find(c => c.id === courseId);
+  if (!user) throw httpError(404, 'Choose a student with an account.');
+  if (!course) throw httpError(404, 'Choose a course.');
+  return { user, course };
+}
+function manualEnrolView(m) {
+  const u = db.users.find(x => x.id === m.userId) || {}, plan = m.planId ? db.plans.find(p => p.id === m.planId) : null;
+  const paid = m.status === 'reversed' ? 0 : plan ? planPaidNaira(plan) : m.paidNaira;
+  return { id: m.id, status: m.status, mode: m.mode, student: { id: m.userId, name: u.name || '', email: u.email || '' }, courseTitle: m.courseTitle,
+    totalNaira: m.totalNaira, listPriceNaira: m.listPriceNaira, paidNaira: paid, balanceNaira: m.status === 'reversed' ? 0 : m.totalNaira - paid,
+    method: MANUAL_METHODS[m.method] || m.method, bankRef: m.bankRef, receivedOn: m.receivedOn, note: m.note, priceReason: m.priceReason,
+    byName: m.byName, createdAt: m.createdAt, reverseReason: m.reverseReason || '', reversedByName: m.reversedByName || '' };
+}
+
+route('GET', '/api/staff/enrolments', async ctx => {
+  requireStaff(ctx, true);
+  json(ctx.res, 200, { enrolments: db.manualEnrolments.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 200).map(manualEnrolView) });
+});
+// What the form needs once a student and course are chosen: price, any reason to stop, and suggested payment dates
+route('GET', '/api/staff/enrolments/options', async ctx => {
+  requireStaff(ctx, true);
+  const { user, course } = findStudentAndCourse(clean(ctx.query.get('userId'), 80), clean(ctx.query.get('courseId'), 80));
+  const price = course.price > 0 ? Math.round(enrolPrice(user, course, '').amountKobo / 100) : 0;
+  const asked = Math.round(Number(ctx.query.get('total')) || 0), total = asked > 0 ? asked : price;
+  const today = dayKey(Date.now()), gap = Math.max(INSTALLMENT_MIN_GAP_DAYS, cfg('installmentIntervalDays'));
+  const offers = installmentOffer([course], total, { staff: true }), schedules = {};
+  [2, 3].forEach(n => {
+    const offer = offers.find(o => o.count === n);   // follows the class timeline; otherwise a fixed gap
+    const list = offer ? offer.schedule : buildSchedule(total, n, gap);
+    schedules[n] = list.map(s => ({ amountNaira: s.amountNaira, dueOn: s.dueOn, note: s.note || '' }));
+  });
+  const end = courseEndDate(course);
+  const openOrders = db.orders.filter(o => o.userId === user.id && OPEN_ORDER_STATES.includes(o.status) && orderCovers(o, course.id));
+  json(ctx.res, 200, { priceNaira: price, totalNaira: total, blocker: manualEnrolBlocker(user, course), schedules, today,
+    courseEndsOn: end ? dayKey(end) : null, openOrders: openOrders.length });
+});
+route('POST', '/api/staff/enrolments', async ctx => {
+  const admin = requireStaff(ctx, true), b = ctx.body;
+  const { user, course } = findStudentAndCourse(clean(b.userId, 80), clean(b.courseId, 80));
+  const blocker = manualEnrolBlocker(user, course);
+  if (blocker) throw httpError(409, blocker);
+  if (b.confirmed !== true) throw httpError(400, 'Tick the box to confirm the money has been received.');
+
+  const mode = clean(b.mode, 20);
+  if (!['full', 'installment', 'part'].includes(mode)) throw httpError(400, 'Choose full payment, installments or part payment.');
+  const listPrice = Math.round(enrolPrice(user, course, '').amountKobo / 100);
+  const total = Number(b.totalNaira);
+  if (!Number.isInteger(total) || total < 1 || total > 100000000) throw httpError(400, 'Enter the agreed fee in whole naira.');
+  const priceReason = clean(b.priceReason, 200);
+  if (total !== listPrice && priceReason.length < 3) throw httpError(400, `The agreed fee differs from the price (${naira0(listPrice)}). Write a short reason.`);
+  const method = clean(b.method, 20);
+  if (!MANUAL_METHODS[method]) throw httpError(400, 'Choose how the money was paid.');
+  const today = dayKey(Date.now()), receivedOn = clean(b.receivedOn, 10) || today;
+  if (!isDateKey(receivedOn) || receivedOn > today || dayDiff(receivedOn, today) > 365) throw httpError(400, 'The date received must be a real date within the last 12 months, not in the future.');
+  const bankRef = clean(b.bankRef, 60), note = clean(b.note, 300);
+  if (bankRef && db.payments.some(p => p.status === 'success' && String(p.bankRef || '').toLowerCase() === bankRef.toLowerCase())) throw httpError(409, 'A payment with this receipt or transfer reference is already recorded.');
+
+  // Build and check the schedule before anything is written
+  let schedule = null, paidCount = 0;
+  if (mode !== 'full') {
+    const rows = Array.isArray(b.schedule) ? b.schedule : [];
+    if (mode === 'part' ? rows.length !== 2 : ![2, 3].includes(rows.length)) throw httpError(400, mode === 'part' ? 'A part payment needs the amount paid and the balance.' : 'Choose 2 or 3 installments.');
+    paidCount = mode === 'part' ? 1 : Number(b.paidCount);
+    if (!Number.isInteger(paidCount) || paidCount < 1 || paidCount >= rows.length) throw httpError(400, 'Say how many installments are already paid. If all are paid, choose Paid in full.');
+    let prev = '';
+    schedule = rows.map((r, i) => {
+      const amount = Number(r && r.amountNaira), paid = i < paidCount, dueOn = paid ? receivedOn : String((r && r.dueOn) || '');
+      if (!Number.isInteger(amount) || amount < 1) throw httpError(400, 'Every payment must be a whole amount above zero.');
+      if (!paid) {
+        if (!isDateKey(dueOn) || dueOn < today || dayDiff(today, dueOn) > 365) throw httpError(400, 'Each unpaid amount needs a due date from today up to 12 months ahead.');
+        if (dueOn <= prev) throw httpError(400, 'Due dates must be in order, each later than the one before.');
+        prev = dueOn;
+      }
+      return { no: i + 1, amountNaira: amount, dueOn, status: 'pending', paidAt: null, reference: null, reminded: {}, note: '' };
+    });
+    if (schedule.reduce((t, s) => t + s.amountNaira, 0) !== total) throw httpError(400, 'The payments must add up to the agreed fee.');
+  }
+
+  // Drop the student's own unfinished checkout for this course, so they are not asked to pay again
+  db.orders.filter(o => o.userId === user.id && o.kind === 'course' && o.courseId === course.id && OPEN_ORDER_STATES.includes(o.status)).forEach(o => { o.status = 'cancelled'; o.updatedAt = now(); });
+  db.plans.filter(p => p.userId === user.id && p.status === 'pending' && p.courseId === course.id).forEach(p => { p.status = 'cancelled'; p.note = 'Replaced by manual enrolment'; p.updatedAt = now(); });
+
+  const record = { id: uid(8), userId: user.id, courseId: course.id, courseTitle: course.title, mode, totalNaira: total, listPriceNaira: listPrice, priceReason: total !== listPrice ? priceReason : '',
+    method, bankRef, note, receivedOn, planId: null, paymentIds: [], enrollmentId: null, paidNaira: 0, status: 'active', by: admin.id, byName: admin.name, createdAt: now() };
+  let plan = null;
+  if (schedule) {
+    plan = createPlan(user, { kind: 'course', courseId: course.id, courseIds: [course.id], title: course.title, totalNaira: total, offer: { count: schedule.length, gapDays: cfg('installmentIntervalDays'), schedule } });
+    record.planId = plan.id;
+  }
+  const paidAt = receivedOn === today ? now() : receivedOn + 'T12:00:00.000Z';
+  const amounts = schedule ? schedule.slice(0, paidCount).map(s => s.amountNaira) : [total];
+  amounts.forEach((amount, i) => {
+    const o = createOrder(user, Object.assign({ kind: 'course', courseId: course.id, amountNaira: amount, channel: MANUAL_METHODS[method] + ' (recorded by admin)', recordedBy: admin.id },
+      plan ? { planId: plan.id, installmentNo: i + 1 } : {}));
+    approveOrder(o);
+    const pay = db.payments.find(p => p.reference === o.reference);
+    Object.assign(pay, { paidAt, manualEnrolmentId: record.id, bankRef: i === 0 ? bankRef : '' });
+    if (plan) plan.schedule[i].paidAt = paidAt;
+    record.paymentIds.push(pay.id); record.paidNaira += amount;
+  });
+  const enrolment = enrollmentFor(user.id, course.id);
+  enrolment.via = 'admin'; record.enrollmentId = enrolment.id;
+  db.manualEnrolments.push(record); save();
+
+  const nextLine = plan ? planMessage(plan, planState(plan)) : 'Fully paid. Thank you.';
+  if (plan) notify(user.id, 'You are enrolled', `${course.title} is open. ${nextLine}`, '#payments', { kind: 'payment' });
+  const link = PUBLIC_URL + '/dashboard.html#courses';
+  const text = `Hello ${String(user.name || 'there').split(' ')[0]}, you have been enrolled on ${course.title}. We received ${naira0(record.paidNaira)}. ${nextLine}`;
+  await sendEmail(user.email, 'You are enrolled on ' + course.title + ' | DEBONE Academy', `<p>${htmlEsc(text)}</p><p><a href="${htmlEsc(link)}">Open your courses</a></p>`, text + '\n' + link).catch(() => {});
+  json(ctx.res, 201, { enrolment: manualEnrolView(record) });
+});
+// Undo a manual enrolment made by mistake: the course closes, and the recorded money is taken out of the books (kept as "voided")
+route('POST', '/api/staff/enrolments/:id/reverse', async ctx => {
+  const admin = requireStaff(ctx, true);
+  const m = db.manualEnrolments.find(x => x.id === ctx.params.id);
+  if (!m) throw httpError(404, 'Enrolment not found');
+  if (m.status !== 'active') throw httpError(400, 'This enrolment has already been reversed.');
+  const reason = clean(ctx.body.reason, 300);
+  if (reason.length < 5) throw httpError(400, 'Write a short reason (it is kept in the history).');
+  const mine = db.payments.filter(p => m.paymentIds.includes(p.id));
+  if (db.certificates.some(c => c.userId === m.userId && c.courseId === m.courseId)) throw httpError(409, 'A certificate has been issued for this course, so it cannot be reversed here.');
+  if (db.refunds.some(r => r.status !== 'declined' && (mine.some(p => p.reference === r.paymentReference) || (m.planId && r.planId === m.planId)))) throw httpError(409, 'A refund exists for this payment. Handle it under Refunds.');
+  if (m.planId && (db.payments.some(p => p.planId === m.planId && p.status === 'success' && !m.paymentIds.includes(p.id)) || db.orders.some(o => o.planId === m.planId && o.status === 'proof_uploaded')))
+    throw httpError(409, 'More money has been paid or sent for approval on this plan since. Use Installments or Refunds instead.');
+  const refs = mine.map(p => p.reference);
+  mine.forEach(p => { p.status = 'voided'; p.voidedAt = now(); });
+  db.orders.filter(o => refs.includes(o.reference) || (m.planId && o.planId === m.planId && OPEN_ORDER_STATES.includes(o.status))).forEach(o => { o.status = 'cancelled'; o.updatedAt = now(); });
+  db.referralEvents = db.referralEvents.filter(e => !refs.includes(e.reference) || e.withdrawalId);
+  if (m.planId) cancelPlan(m.planId, 'Manual enrolment reversed: ' + reason, false);
+  db.enrollments.filter(e => e.id === m.enrollmentId && e.status === 'active').forEach(e => { e.status = 'removed'; });
+  Object.assign(m, { status: 'reversed', reverseReason: reason, reversedAt: now(), reversedByName: admin.name });
+  notify(m.userId, 'Enrolment removed', `Your enrolment on ${m.courseTitle} was removed. Please contact us on WhatsApp if you have a question.`, '#payments', { kind: 'update' });
+  save(); json(ctx.res, 200, { enrolment: manualEnrolView(m) });
 });
 
 route('GET', '/api/staff/payments', async ctx => {

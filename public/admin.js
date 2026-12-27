@@ -822,7 +822,7 @@
     var chip = function (k, label) { return '<button type="button" class="btn ' + (userFilter === k ? 'btn-solid' : 'btn-ghost') + ' btn-sm" data-ufilter="' + k + '">' + label + '</button>'; };
     setView(head('People', 'Users & roles', 'Make instructors, promote admins, see who is enrolled, and message students on WhatsApp.') +
       '<div class="row-actions" style="margin-bottom:14px">' + chip('all', 'Everyone (' + r.users.length + ')') + chip('idle', 'Signed up, no course yet (' + idle + ')') + chip('late', 'Late installment') + '</div>' +
-      '<section class="box"><div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>WhatsApp</th><th>Joined</th><th>Enrolled</th><th>Role</th></tr></thead><tbody>' +
+      '<section class="box"><div class="table-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>WhatsApp</th><th>Joined</th><th>Enrolled</th><th>Role</th><th></th></tr></thead><tbody>' +
       (shown.length ? shown.map(function (u) {
         var link = waLink(u);
         return '<tr><td><b>' + esc(u.name) + '</b>' + ((u.role || 'student') === 'student' && !u.paid && !u.enrolled ? '<div class="muted" style="font-size:.8rem">No course yet</div>' : '') + '</td><td>' + esc(u.email) + '</td>' +
@@ -830,8 +830,8 @@
           '<td>' + esc(fmt(u.createdAt)) + '</td><td>' + u.enrolled + '</td>' +
           '<td><select class="input role-select" data-user="' + esc(u.id) + '" style="min-width:150px">' +
           ['student', 'instructor', 'admin'].map(function (x) { return '<option value="' + x + '"' + (u.role === x ? ' selected' : '') + '>' + x + '</option>'; }).join('') +
-          '</select></td></tr>';
-      }).join('') : '<tr><td colspan="6" class="muted">Nobody here.</td></tr>') + '</tbody></table></div></section>');
+          '</select></td><td>' + ((u.role || 'student') === 'student' ? '<a class="btn btn-ghost btn-sm" href="#enrol/' + encodeURIComponent(u.id) + '">Enrol</a>' : '') + '</td></tr>';
+      }).join('') : '<tr><td colspan="7" class="muted">Nobody here.</td></tr>') + '</tbody></table></div></section>');
     view.querySelectorAll('[data-ufilter]').forEach(function (b) { b.addEventListener('click', function () { userFilter = b.getAttribute('data-ufilter'); renderUsers(); }); });
     view.querySelectorAll('.role-select').forEach(function (s) {
       s.addEventListener('change', async function () {
@@ -839,6 +839,170 @@
         catch (e) { toast(e.message, 'err'); renderUsers(); }
       });
     });
+  }
+
+  /* ---------- Manual enrolment (admin): for students who paid privately ---------- */
+  var enrolState = null;
+  async function renderEnrol(userId) {
+    if (!isAdmin()) return denied();
+    crumb.textContent = 'Enrol a student';
+    var res = await Promise.all([api('/api/staff/users'), allCourses(), api('/api/staff/enrolments')]);
+    var students = res[0].users.filter(function (u) { return (u.role || 'student') === 'student'; });
+    var courses = res[1].filter(function (c) { return c.price > 0 && !c.comingSoon; });
+    var history = res[2].enrolments;
+    var st = enrolState = { user: students.filter(function (u) { return u.id === userId; })[0] || null, info: null, rows: [], seq: 0 };
+    var today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
+    var radio = function (v, title, sub, on) { return '<label class="en-mode"><input type="radio" name="mode" value="' + v + '"' + (on ? ' checked' : '') + '><span><b>' + title + '</b><small>' + sub + '</small></span></label>'; };
+    setView(head('People', 'Enrol a student', 'For someone who already has an account and paid you directly. Record how they paid and the course opens straight away.') +
+      '<form class="box en-form" id="enrol-form" autocomplete="off">' +
+        '<h2>1. Student and course</h2>' +
+        '<div class="field"><label for="en-q">Student</label><input class="input" id="en-q" type="search" placeholder="Search by name, email or phone number"><div id="en-results" class="en-results"></div><div id="en-chosen"></div></div>' +
+        '<div class="field"><label for="en-course">Course</label><select class="input" id="en-course" name="courseId"><option value="">Choose a course</option>' +
+          courses.map(function (c) { return '<option value="' + esc(c.id) + '">' + esc(c.title) + ' (' + naira(c.price) + ')</option>'; }).join('') + '</select></div>' +
+        '<div id="en-alert" class="en-alert" role="alert" hidden></div>' +
+        '<div id="en-pay" hidden>' +
+          '<h2>2. How are they paying?</h2>' +
+          '<div class="en-modes">' + radio('full', 'Paid in full', 'The whole fee has been received', true) + radio('installment', 'Installments', '2 or 3 payments on set dates') + radio('part', 'Part payment', 'Any amount now, balance later') + '</div>' +
+          '<div class="grid-3"><div class="field"><label>Agreed fee (₦)</label><input class="input" name="totalNaira" type="number" min="1" step="1" inputmode="numeric" required><span class="hint" id="en-price"></span></div>' +
+            '<div class="field" id="en-reason" hidden><label>Why is the fee different?</label><input class="input" name="priceReason" maxlength="200" placeholder="e.g. Discount agreed with the director"></div></div>' +
+          '<div id="en-inst" hidden><div class="grid-3"><div class="field"><label>Number of installments</label><select class="input" name="count"><option value="2">2 (60% / 40%)</option><option value="3">3 (50% / 30% / 20%)</option></select></div>' +
+            '<div class="field"><label>Installments already paid</label><select class="input" name="paidCount"></select></div></div><div id="en-rows"></div></div>' +
+          '<div id="en-part" hidden><div class="grid-3"><div class="field"><label>Amount received now (₦)</label><input class="input" name="partPaid" type="number" min="1" step="1" inputmode="numeric"></div>' +
+            '<div class="field"><label>Balance due on</label><input class="input" name="partDue" type="date" min="' + today + '"></div></div></div>' +
+          '<h2>3. Payment received</h2>' +
+          '<div class="grid-3"><div class="field"><label>Paid by</label><select class="input" name="method"><option value="transfer">Bank transfer</option><option value="cash">Cash</option><option value="pos">POS</option><option value="other">Other</option></select></div>' +
+            '<div class="field"><label>Date received</label><input class="input" name="receivedOn" type="date" max="' + today + '" value="' + today + '" required></div>' +
+            '<div class="field"><label>Receipt or transfer reference</label><input class="input" name="bankRef" maxlength="60" placeholder="Optional"></div></div>' +
+          '<div class="field"><label>Private note</label><textarea class="input" name="note" maxlength="300" placeholder="Optional. Only admins see this."></textarea></div>' +
+          '<div class="en-summary" id="en-summary" aria-live="polite"></div>' +
+          '<label class="en-confirm"><input type="checkbox" name="confirmed"> I have checked that this money has been received.</label>' +
+          '<div class="row-actions"><button class="btn btn-solid" type="submit">Enrol student</button></div>' +
+        '</div></form>' +
+      '<section class="box"><h2>Enrolled by admin</h2><div class="table-wrap"><table class="tbl"><thead><tr><th>Student</th><th>Course</th><th>Money</th><th>Received</th><th>Recorded by</th><th></th></tr></thead><tbody>' +
+      (history.length ? history.map(function (m) {
+        var small = function (t) { return '<div class="muted" style="font-size:.8rem">' + t + '</div>'; };
+        return '<tr data-id="' + esc(m.id) + '"><td><b>' + esc(m.student.name) + '</b>' + small(esc(m.student.email)) + '</td>' +
+          '<td>' + esc(m.courseTitle) + small(({ full: 'Paid in full', installment: 'Installments', part: 'Part payment' })[m.mode] + (m.note ? ' · ' + esc(m.note) : '') + (m.priceReason ? ' · Fee: ' + esc(m.priceReason) : '')) + '</td>' +
+          '<td>' + naira(m.paidNaira) + ' of ' + naira(m.totalNaira) + small(m.balanceNaira ? naira(m.balanceNaira) + ' left' : (m.status === 'reversed' ? 'Voided' : 'Nothing owed')) + '</td>' +
+          '<td>' + esc(m.receivedOn) + small(esc(m.method) + (m.bankRef ? ' · ' + esc(m.bankRef) : '')) + '</td>' +
+          '<td>' + esc(m.byName) + small(esc(fmt(m.createdAt))) + '</td>' +
+          '<td>' + (m.status === 'reversed' ? '<span class="muted">Reversed by ' + esc(m.reversedByName) + '</span>' + small(esc(m.reverseReason)) : '<button type="button" class="btn btn-ghost btn-sm btn-danger" data-reverse>Reverse</button>') + '</td></tr>';
+      }).join('') : '<tr><td colspan="6" class="muted">No one has been enrolled by hand yet.</td></tr>') + '</tbody></table></div></section>');
+
+    var f = view.querySelector('#enrol-form'), el = f.elements, $ = function (id) { return view.querySelector('#' + id); };
+    var mode = function () { return f.querySelector('input[name=mode]:checked').value; };
+    var total = function () { return Number(el.totalNaira.value) || 0; };
+
+    function showChosen() {
+      $('en-chosen').innerHTML = st.user ? '<div class="en-chosen"><span><b>' + esc(st.user.name) + '</b><small>' + esc(st.user.email) + (st.user.whatsapp ? ' · ' + esc(st.user.whatsapp) : '') + '</small></span><button type="button" class="btn btn-ghost btn-sm" id="en-change">Change</button></div>' : '';
+      $('en-q').hidden = !!st.user; $('en-results').innerHTML = '';
+      if (st.user) $('en-change').addEventListener('click', function () { st.user = null; showChosen(); load(); $('en-q').value = ''; $('en-q').focus(); });
+    }
+    function search() {
+      var q = $('en-q').value.trim().toLowerCase(), digits = q.replace(/\D/g, '').replace(/^0/, '');
+      var found = q.length < 2 ? [] : students.filter(function (u) {
+        return (u.name + ' ' + u.email).toLowerCase().indexOf(q) >= 0 || (digits.length >= 4 && (String(u.phone || '').replace(/\D/g, '') + ' ' + String(u.whatsapp || '')).indexOf(digits) >= 0);
+      }).slice(0, 8);
+      $('en-results').innerHTML = found.map(function (u) { return '<button type="button" data-id="' + esc(u.id) + '"><b>' + esc(u.name) + '</b><small>' + esc(u.email) + '</small></button>'; }).join('') +
+        (q.length >= 2 && !found.length ? '<p class="muted small">No student account matches. They need to sign up on the website first.</p>' : '');
+    }
+    /* Ask the server about this student + course. keepFee re-reads only the suggested dates after the fee is edited. */
+    async function load(keepFee) {
+      var mine = ++st.seq, alert = $('en-alert');
+      st.info = null; alert.hidden = true; $('en-pay').hidden = true;
+      if (!st.user || !el.courseId.value) return;
+      var info;
+      try { info = await api('/api/staff/enrolments/options?userId=' + encodeURIComponent(st.user.id) + '&courseId=' + encodeURIComponent(el.courseId.value) + (keepFee ? '&total=' + total() : '')); }
+      catch (e) { if (mine === st.seq) { alert.textContent = e.message; alert.hidden = false; } return; }
+      if (mine !== st.seq) return;
+      st.info = info;
+      if (info.blocker) { alert.textContent = info.blocker; alert.hidden = false; return; }
+      if (info.openOrders) { alert.textContent = 'This student started a checkout for this course but sent no receipt. It will be cancelled when you enrol them.'; alert.hidden = false; }
+      $('en-pay').hidden = false;
+      if (!keepFee) el.totalNaira.value = info.priceNaira;
+      $('en-price').textContent = 'Price for this student: ' + naira(info.priceNaira);
+      resetRows();
+    }
+    function resetRows() {
+      var n = Number(el.count.value), keep = Math.min(Number(el.paidCount.value) || 1, n - 1);
+      el.paidCount.innerHTML = Array.from({ length: n - 1 }, function (_, i) { return '<option value="' + (i + 1) + '">' + (i + 1) + ' of ' + n + '</option>'; }).join('');
+      el.paidCount.value = String(keep);
+      st.rows = st.info.schedules[n].map(function (r) { return { amountNaira: r.amountNaira, dueOn: r.dueOn, note: r.note }; });
+      if (!el.partDue.value) el.partDue.value = st.info.schedules[2][1].dueOn;
+      drawRows(); update();
+    }
+    function drawRows() {
+      var paid = Number(el.paidCount.value);
+      $('en-rows').innerHTML = '<div class="en-rows">' + st.rows.map(function (r, i) {
+        var done = i < paid;
+        return '<div class="en-row"><b>Installment ' + (i + 1) + '</b><label>Amount (₦)<input class="input" type="number" min="1" step="1" inputmode="numeric" data-amount="' + i + '" value="' + r.amountNaira + '"></label>' +
+          (done ? '<span class="en-paid">Paid</span>' : '<label>Due on<input class="input" type="date" min="' + st.info.today + '" data-due="' + i + '" value="' + esc(r.dueOn) + '">' + (r.note ? '<small>Suggested: ' + esc(r.note) + '</small>' : '') + '</label>') + '</div>';
+      }).join('') + '</div>';
+    }
+    function schedule() {
+      if (mode() === 'part') { var a = Number(el.partPaid.value) || 0; return [{ amountNaira: a }, { amountNaira: total() - a, dueOn: el.partDue.value }]; }
+      return mode() === 'installment' ? st.rows.map(function (r) { return { amountNaira: r.amountNaira, dueOn: r.dueOn }; }) : null;
+    }
+    function update() {
+      if (!st.info) return;
+      var m = mode(), t = total(), rows = schedule(), box = $('en-summary'), text = '', bad = false;
+      $('en-inst').hidden = m !== 'installment'; $('en-part').hidden = m !== 'part';
+      $('en-reason').hidden = t === st.info.priceNaira || !t;
+      if (!t) { text = 'Enter the agreed fee.'; bad = true; }
+      else if (m === 'full') text = 'Receiving ' + naira(t) + ' now. Nothing will be owed.';
+      else {
+        var paid = m === 'part' ? 1 : Number(el.paidCount.value);
+        var sum = rows.reduce(function (s, r) { return s + r.amountNaira; }, 0), now = rows.slice(0, paid).reduce(function (s, r) { return s + r.amountNaira; }, 0);
+        if (m === 'part' && (now < 1 || now >= t)) { text = 'The amount received must be above zero and less than the fee.'; bad = true; }
+        else if (sum !== t) { text = 'The installments add up to ' + naira(sum) + ', but the fee is ' + naira(t) + '.'; bad = true; }
+        else {
+          text = 'Receiving ' + naira(now) + ' now. ' + naira(t - now) + ' still owed. Access pauses automatically if a payment is missed.';
+          var end = st.info.courseEndsOn, last = rows[rows.length - 1].dueOn;
+          if (end && last > end) text += ' Note: the last due date is after the course ends (' + end + ').';
+        }
+      }
+      box.textContent = text; box.classList.toggle('bad', bad);
+      f.querySelector('button[type=submit]').disabled = bad;
+    }
+
+    $('en-q').addEventListener('input', search);
+    $('en-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+    $('en-results').addEventListener('click', function (e) {
+      var b = e.target.closest('[data-id]'); if (!b) return;
+      st.user = students.filter(function (u) { return u.id === b.getAttribute('data-id'); })[0]; showChosen(); load();
+    });
+    el.courseId.addEventListener('change', function () { el.partDue.value = ''; el.partPaid.value = ''; load(); });
+    el.count.addEventListener('change', resetRows);
+    el.paidCount.addEventListener('change', function () { drawRows(); update(); });
+    el.totalNaira.addEventListener('change', function () { if (total() > 0) load(true); });
+    f.addEventListener('input', function (e) {
+      var a = e.target.getAttribute('data-amount'), d = e.target.getAttribute('data-due');
+      if (a !== null) st.rows[a].amountNaira = Number(e.target.value) || 0;
+      if (d !== null) st.rows[d].dueOn = e.target.value;
+      update();
+    });
+    f.addEventListener('change', update);
+    bindForm('#enrol-form', async function () {
+      if (!st.user || !st.info || st.info.blocker) return;
+      if (!el.confirmed.checked) throw new Error('Tick the box to confirm the money has been received.');
+      var course = el.courseId.options[el.courseId.selectedIndex].text;
+      if (!window.confirm('Enrol ' + st.user.name + ' on ' + course + '?\n\n' + $('en-summary').textContent)) return;
+      await api('/api/staff/enrolments', { method: 'POST', timeout: 30000, body: { userId: st.user.id, courseId: el.courseId.value, mode: mode(), totalNaira: total(), priceReason: el.priceReason.value.trim(),
+        schedule: schedule(), paidCount: Number(el.paidCount.value), method: el.method.value, receivedOn: el.receivedOn.value, bankRef: el.bankRef.value.trim(), note: el.note.value.trim(), confirmed: true } });
+      liveDirty = false; toast(st.user.name + ' is now enrolled.');
+      if (location.hash === '#enrol') renderEnrol(); else location.hash = '#enrol';
+    });
+    view.querySelectorAll('[data-reverse]').forEach(function (b) {
+      b.addEventListener('click', async function () {
+        var why = window.prompt('Reverse this enrolment? The course closes and the recorded money is removed from your totals. Reason:', '');
+        if (!why) return;
+        b.disabled = true;
+        try { await api('/api/staff/enrolments/' + encodeURIComponent(b.closest('tr').getAttribute('data-id')) + '/reverse', { method: 'POST', body: { reason: why } }); toast('Enrolment reversed.'); renderEnrol(); }
+        catch (e) { toast(e.message, 'err'); b.disabled = false; }
+      });
+    });
+    showChosen();
+    if (!st.user) search();
   }
 
   /* ---------- Installment plans (admin) ---------- */
@@ -863,13 +1027,19 @@
           '<td>' + (p.next ? naira(p.next.amountNaira) + '<div class="muted" style="font-size:.8rem">' + esc(p.next.dueLabel) + (p.daysLate > 0 ? ' · ' + p.daysLate + ' day(s) late' : '') + '</div>' : '<span class="muted">None</span>') + '</td>' +
           '<td><span class="pl-pill ' + esc(p.health) + '">' + esc(PLAN_WORDS[p.health] || p.health) + '</span>' + (p.receiptWaiting ? '<div class="muted" style="font-size:.8rem">Receipt waiting in Payments</div>' : '') + (p.note ? '<div class="muted" style="font-size:.8rem">' + esc(p.note) + '</div>' : '') + '</td>' +
           '<td><div class="row-actions">' + (link ? '<a class="btn btn-ghost btn-sm" href="' + esc(link) + '" target="_blank" rel="noopener">WhatsApp</a>' : '') +
-          (open ? '<button class="btn btn-ghost btn-sm" type="button" data-act="record">Record payment</button><button class="btn btn-ghost btn-sm" type="button" data-act="extend">More time</button><button class="btn btn-ghost btn-sm btn-danger" type="button" data-act="cancel">Close plan</button>' : '') + '</div></td></tr>';
+          (open ? '<button class="btn btn-ghost btn-sm" type="button" data-act="record" data-next="' + (p.next ? p.next.amountNaira : '') + '">Record payment</button><button class="btn btn-ghost btn-sm" type="button" data-act="extend">More time</button><button class="btn btn-ghost btn-sm btn-danger" type="button" data-act="cancel">Close plan</button>' : '') + '</div></td></tr>';
       }).join('') : '<tr><td colspan="6" class="muted">Nothing here. When a student is late, they appear in this list.</td></tr>') + '</tbody></table></div></section>');
     view.querySelectorAll('[data-pfilter]').forEach(function (b) { b.addEventListener('click', function () { planFilter = b.getAttribute('data-pfilter'); renderInstallments(); }); });
     view.querySelectorAll('[data-act]').forEach(function (b) {
       b.addEventListener('click', async function () {
         var id = b.closest('tr').getAttribute('data-id'), act = b.getAttribute('data-act'), body = { action: act };
-        if (act === 'record') { if (!window.confirm('Record the next installment as paid? Use this for cash or a transfer you have already confirmed outside the website.')) return; }
+        if (act === 'record') {
+          var due = b.getAttribute('data-next');
+          var got = window.prompt('How much did you receive (₦)? Use this for cash or a transfer you have already confirmed. Enter less than the next payment to record a part payment.', due);
+          if (got === null) return;
+          body.amountNaira = Number(String(got).replace(/[,\s₦]/g, ''));
+          if (!body.amountNaira) { toast('Enter the amount as a number.', 'err'); return; }
+        }
         if (act === 'extend') { var d = window.prompt('Give how many more days to pay (1 to 30)?', '7'); if (!d) return; body.days = Number(d); }
         if (act === 'cancel') { var why = window.prompt('Close this plan and remove the student’s access. Money already paid is not refunded automatically. Reason:', ''); if (!why) return; body.reason = why; }
         b.disabled = true;
@@ -2655,7 +2825,7 @@
     silent = silent === true;
     var parts = (location.hash || '#overview').replace(/^#/, '').split('/');
     var name = parts[0] || 'overview', arg = parts[1] ? decodeURIComponent(parts[1]) : null;
-    if (!['overview', 'live', 'assignments', 'courses', 'users', 'payments', 'announce', 'newsletter', 'products', 'works', 'settings', 'setup', 'services', 'feedback', 'applications', 'webinars', 'reviews', 'certificates', 'digital', 'bundles', 'waitlist', 'bookings', 'refunds', 'reports', 'community', 'talent', 'challenges', 'referrals', 'rules', 'transfers', 'zoom-verification', 'pages', 'installments'].includes(name)) name = 'overview';
+    if (!['overview', 'live', 'assignments', 'courses', 'users', 'payments', 'announce', 'newsletter', 'products', 'works', 'settings', 'setup', 'services', 'feedback', 'applications', 'webinars', 'reviews', 'certificates', 'digital', 'bundles', 'waitlist', 'bookings', 'refunds', 'reports', 'community', 'talent', 'challenges', 'referrals', 'rules', 'transfers', 'zoom-verification', 'pages', 'installments', 'enrol'].includes(name)) name = 'overview';
     document.querySelectorAll('.side-nav a[data-view]').forEach(function (a) {
       a.classList.toggle('active', a.getAttribute('data-view') === name);
     });
@@ -2667,6 +2837,7 @@
       if (name === 'assignments') return await renderAssignments();
       if (name === 'courses') return await renderCourses(arg);
       if (name === 'users') return await renderUsers();
+      if (name === 'enrol') return await renderEnrol(arg);
       if (name === 'payments') return await renderPayments();
       if (name === 'announce') return renderAnnounce();
       if (name === 'newsletter') return await renderNewsletter();
