@@ -2,7 +2,7 @@
    Everything updates in place (no page rebuild), numbers count up, charts draw and morph, and an "updated Xs ago" pill shows it is live. */
 (function () {
   'use strict';
-  var reduced = function () { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; };
+  var reduced = function () { return true; }   // dashboards are deliberately still;
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; }); }
   function naira(n) { return '₦' + Math.round(Number(n) || 0).toLocaleString('en-US'); }
   function compact(n) {
